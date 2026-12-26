@@ -11,7 +11,7 @@ namespace DamageWave.Native;
 /// <summary>
 /// 数字を、ゲームのUIの部品として描く。攻撃のエフェクトより手前、ホットバーや窓より下になる。
 /// 部品の取り付けと取り外しは Dalamud の公式機能に任せる。
-/// エラーが起きたら自分から退き、今までの方式に戻す。
+/// エラーが起きたら自分から退き、画面に重ねて描く方式に戻す。
 /// </summary>
 internal sealed class NativeCanvas : IGlyphSink, IDisposable
 {
@@ -19,7 +19,7 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     private const double StallMs = 500;
 
     /// <summary>上限いっぱいの数字が、いちばん長い桁で出ても足りる数。</summary>
-    private const int MaxChunks = ((NumberBoard.Capacity * LiveNumber.MaxLength * 2) + GlyphChunk.Size - 1) / GlyphChunk.Size;
+    private const int MaxChunks = ((NumberBoard.Capacity * LiveNumber.MaxLength * GlyphSheet.LayerCount) + GlyphChunk.Size - 1) / GlyphChunk.Size;
 
     /// <summary>数字はこれらより下に出す。</summary>
     private static readonly string[] HudNames = ["_ActionBar", "_PartyList", "_ParameterWidget", "ChatLog", "_EnemyList", "_TargetInfo", "_TargetInfoMainTarget"];
@@ -59,7 +59,7 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     /// <summary>途中でエラーが起きて退いた理由。</summary>
     public string? Failure { get; private set; }
 
-    /// <summary>この方式で描くか。false なら、今までの方式で描く。</summary>
+    /// <summary>この方式で描くか。false なら、画面に重ねて描く方式で描く。</summary>
     public bool Active => wanted && Failure is null && !disposed;
 
     /// <summary>今、実際に描けているか。</summary>
@@ -82,12 +82,12 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
         screenSize = size;
     }
 
-    void IGlyphSink.Add(int spriteIndex, in Sprite sprite, Vector2 topLeft, byte alpha)
+    void IGlyphSink.Add(int spriteIndex, in Sprite sprite, in Placement place)
     {
         // 足りない分は次のフレームまでに増やすので、今は数えるだけにする。
         var index = used++;
         if (index >= chunks.Count * GlyphChunk.Size) return;
-        chunks[index / GlyphChunk.Size].Set(index % GlyphChunk.Size, spriteIndex, sprite, topLeft - screenTopLeft, alpha);
+        chunks[index / GlyphChunk.Size].Set(index % GlyphChunk.Size, spriteIndex, sprite, place with { TopLeft = place.TopLeft - screenTopLeft });
     }
 
     /// <summary>部品を増やす、外すのは、ゲームがUIを処理していないこのタイミングだけで行う。</summary>
@@ -105,8 +105,9 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
                 // ログイン前はHUDがない。毎フレーム探す必要はないので間を空ける。
                 if (ticks++ % 30 == 0) TryStart();
             }
-            else if (used > chunks.Count * GlyphChunk.Size && chunks.Count < MaxChunks)
+            else if (used * 2 > chunks.Count * GlyphChunk.Size && chunks.Count < MaxChunks)
             {
+                // 叩きつけは出た瞬間がいちばん大事なので、足りなくなる前に増やしておく。
                 AddChunk();
             }
         }

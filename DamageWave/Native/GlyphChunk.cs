@@ -21,7 +21,7 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
     /// <summary>ゲームや他のプラグインの部品と重ならない番号の始まり。</summary>
     private const uint FirstNodeId = 260_000_000;
 
-    /// <summary>画像を伸び縮みさせず、そのままの大きさで描く。</summary>
+    /// <summary>画像を枠に合わせて伸ばさず、そのままの大きさで描く。大きさを変えるときは、部品の拡大率を使う。</summary>
     private const byte WrapTile = 1;
 
     /// <summary>部品の見た目を変えたので、描き直してほしいという印。</summary>
@@ -29,6 +29,8 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
 
     private readonly nint[] images = new nint[Size];
     private readonly int[] sprites = new int[Size];
+    private readonly Vector2[] scales = new Vector2[Size];
+    private readonly float[] angles = new float[Size];
     private readonly Action<GlyphChunk> onUpdate;
     private AtkResNode* container;
     private int shown;
@@ -46,6 +48,7 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
                 // 先に加えたものほど奥になる。
                 var image = Create<AtkImageNode>(NodeType.Image, id + 1 + (uint)i);
                 images[i] = (nint)image;
+                scales[i] = Vector2.One;
                 image->WrapMode = WrapTile;
                 image->Flags = 0;
                 ((AtkResNode*)image)->ToggleVisibility(false);
@@ -105,7 +108,7 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
     }
 
     /// <summary>index 番目の部品を使う。必ず 0 から順に呼ぶ。</summary>
-    public void Set(int index, int spriteIndex, in Sprite sprite, Vector2 topLeft, byte alpha)
+    public void Set(int index, int spriteIndex, in Sprite sprite, in Placement place)
     {
         var node = (AtkResNode*)images[index];
         if (sprites[index] != spriteIndex)
@@ -117,8 +120,21 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
             node->DrawFlags |= Dirty;
         }
 
-        node->SetPositionFloat(topLeft.X, topLeft.Y);
-        node->SetAlpha(alpha);
+        // 拡大と回転の中心は、部品の左上の角。
+        if (scales[index] != place.Scale)
+        {
+            scales[index] = place.Scale;
+            node->SetScale(place.Scale.X, place.Scale.Y);
+        }
+
+        if (angles[index] != place.Angle)
+        {
+            angles[index] = place.Angle;
+            node->SetRotation(place.Angle);
+        }
+
+        node->SetPositionFloat(place.TopLeft.X, place.TopLeft.Y);
+        node->SetAlpha(place.AlphaByte);
         if (index < shown) return;
         node->ToggleVisibility(true);
         shown = index + 1;
