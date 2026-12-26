@@ -77,6 +77,12 @@ internal sealed class NumberBoard
         foreach (ref var number in numbers.AsSpan()) number.Active = false;
     }
 
+    /// <summary>画像の書体が変わったら、出ている途中の数字の間隔も合わせる。</summary>
+    public void Use(NumberFace face)
+    {
+        foreach (ref var number in numbers.AsSpan()) number.Face = face;
+    }
+
     /// <summary>数字を足す。上限に達していたら、重要でないものから省く。足した数字そのものを省いたら false。</summary>
     public bool Add(in LiveNumber number)
     {
@@ -95,15 +101,30 @@ internal sealed class NumberBoard
 
         if (count < Math.Clamp(Limit, 1, Capacity) && free >= 0)
         {
-            numbers[free] = number;
+            Put(free, number);
             most = Math.Max(most, count + 1);
             return true;
         }
 
         dropped++;
         if (Importance(number.Kind) < Importance(numbers[victim].Kind)) return false;
-        numbers[victim] = number;
+        Put(victim, number);
         return true;
+    }
+
+    /// <summary>数字を置く。画面の火花が多くなりすぎるときは、新しい数字の火花だけを減らす。</summary>
+    private void Put(int slot, in LiveNumber number)
+    {
+        numbers[slot] = number;
+        if (number.Sparks == 0) return;
+
+        var total = 0;
+        foreach (ref readonly var other in numbers.AsSpan())
+        {
+            if (other.Active && number.StartMs - other.StartMs < Motion.SparkLifeMs) total += other.Sparks;
+        }
+
+        if (total > Spark.MaxTotal) numbers[slot].Sparks = Math.Min(number.Sparks, Spark.FewCount);
     }
 
     /// <summary>省く順。他人の攻撃、味方の被ダメージ、継続ダメージ、残りの順で、同じなら古いものから。</summary>
@@ -122,7 +143,7 @@ internal sealed class NumberBoard
     }
 
     /// <summary>時間切れの数字を消し、残りの位置を今のカメラと対象に合わせる。毎フレーム1回呼ぶ。</summary>
-    public void Update(IScene scene, double nowMs, Vector2 screenTopLeft, Vector2 screenSize, float basePx)
+    public void Update(IScene scene, double nowMs, Vector2 screenTopLeft, Vector2 screenSize, in GlyphSizes sizes)
     {
         foreach (ref var number in numbers.AsSpan())
         {
@@ -144,7 +165,7 @@ internal sealed class NumberBoard
                 lost++;
             }
 
-            number.Visible = TryFindAnchor(scene, number, screenTopLeft, screenSize, basePx, out var raw);
+            number.Visible = TryFindAnchor(scene, number, screenTopLeft, screenSize, sizes, out var raw);
             if (!number.Visible) continue;
 
             var moved = number.Anchor.Follow(raw);
@@ -155,8 +176,8 @@ internal sealed class NumberBoard
         foreach (ref var number in numbers.AsSpan())
         {
             if (!number.Active || !number.InWorld || !number.Visible) continue;
-            if (!number.Placed) Place(ref number, screenTopLeft.Y, screenTopLeft.Y + screenSize.Y, basePx);
-            number.Position = Origin(number, basePx) + number.Offset;
+            if (!number.Placed) Place(ref number, screenTopLeft.Y, screenTopLeft.Y + screenSize.Y, sizes);
+            number.Position = Origin(number, sizes.Base) + number.Offset;
         }
 
         drift.Remember(scene, numbers);
@@ -170,8 +191,9 @@ internal sealed class NumberBoard
     // ------------------------------------------------------------------
 
     /// <summary>頭上か体の位置の画面座標に、高さの調整を加えたもの。対象が画面のどこにも見えていなければ false。</summary>
-    private bool TryFindAnchor(IScene scene, in LiveNumber number, Vector2 topLeft, Vector2 size, float basePx, out Vector2 anchor)
+    private bool TryFindAnchor(IScene scene, in LiveNumber number, Vector2 topLeft, Vector2 size, in GlyphSizes sizes, out Vector2 anchor)
     {
+        var basePx = sizes.Base;
         var style = NumberStyle.Of(number.Kind);
         var up = new Vector3(0f, number.Head, 0f);
         var front = scene.Project(number.Feet + (up * (style.AtBody ? 0.5f : 1f)), out anchor, out var inView);
@@ -194,7 +216,7 @@ internal sealed class NumberBoard
         }
 
         // 数字だけは、いつも画面の中に収める。
-        var half = (number.WidthRatio * style.SizeRatio * basePx / 2f) + (Gap * basePx);
+        var half = (WidthPx(number, sizes) / 2f) + (Gap * basePx);
         var low = topLeft + new Vector2(half, (style.AtBody ? BodyMargin : HeadMargin) * basePx);
         var high = topLeft + size - new Vector2(half, (style.AtBody ? BodyBottomMargin : HeadBottomMargin) * basePx);
         anchor = Clamp(anchor, low, high);
@@ -219,25 +241,28 @@ internal sealed class NumberBoard
     // 重なりの回避
     // ------------------------------------------------------------------
 
-    private void Place(ref LiveNumber number, float screenTop, float screenBottom, float basePx)
+    private void Place(ref LiveNumber number, float screenTop, float screenBottom, in GlyphSizes sizes)
     {
-        var origin = Origin(number, basePx);
+        var origin = Origin(number, sizes.Base);
         var place = NumberStyle.Of(number.Kind).AtBody
-            ? PlaceAtBody(number, origin, basePx)
-            : PlaceAtHead(number, origin, screenTop, screenBottom, basePx);
+            ? PlaceAtBody(number, origin, sizes)
+            : PlaceAtHead(number, origin, screenTop, screenBottom, sizes);
         number.Offset = ScreenAnchor.Round(place - origin);
         number.Placed = true;
     }
 
     /// <summary>空いている段まで上に積む。上が詰まっていれば、頭の下も使う。</summary>
-    private Vector2 PlaceAtHead(in LiveNumber number, Vector2 origin, float screenTop, float screenBottom, float basePx)
+    private Vector2 PlaceAtHead(in LiveNumber number, Vector2 origin, float screenTop, float screenBottom, in GlyphSizes sizes)
     {
-        var up = Stack(number, origin, -1, basePx);
+        var basePx = sizes.Base;
+        var up = Stack(number, origin, -1, sizes);
         var upShift = origin.Y - up.Y;
-        var upFits = up.Y >= screenTop + basePx;
+        
+        // 大きくした数字は、その分だけ上に余裕がいる。
+        var upFits = up.Y >= screenTop + (basePx * MathF.Max(1f, sizes.ScaleOf(number.Kind)));
         if (upFits && upShift <= MaxUp * basePx) return up;
 
-        var down = Stack(number, origin, +1, basePx);
+        var down = Stack(number, origin, +1, sizes);
         var downShift = down.Y - origin.Y;
         var downFits = down.Y <= screenBottom - (HeadBottomMargin * basePx);
         if (downFits && downShift <= MaxDown * basePx) return down;
@@ -248,16 +273,17 @@ internal sealed class NumberBoard
     }
 
     /// <summary>体の位置から下に並べる。1列が埋まったら、左、右の列を使う。</summary>
-    private Vector2 PlaceAtBody(in LiveNumber number, Vector2 origin, float basePx)
+    private Vector2 PlaceAtBody(in LiveNumber number, Vector2 origin, in GlyphSizes sizes)
     {
-        var column = MathF.Ceiling((WidthPx(number, basePx) + (Gap * basePx)));
-        var center = Stack(number, origin, +1, basePx);
+        var basePx = sizes.Base;
+        var column = MathF.Ceiling((WidthPx(number, sizes) + (Gap * basePx)));
+        var center = Stack(number, origin, +1, sizes);
         if (center.Y - origin.Y <= MaxColumn * basePx) return center;
 
-        var left = Stack(number, origin - new Vector2(column, 0f), +1, basePx);
+        var left = Stack(number, origin - new Vector2(column, 0f), +1, sizes);
         if (left.Y - origin.Y <= MaxColumn * basePx) return left;
 
-        var right = Stack(number, origin + new Vector2(column, 0f), +1, basePx);
+        var right = Stack(number, origin + new Vector2(column, 0f), +1, sizes);
         if (right.Y - origin.Y <= MaxColumn * basePx) return right;
 
         // どの列も埋まっていれば、いちばん体に近いところに出す。
@@ -266,11 +292,12 @@ internal sealed class NumberBoard
     }
 
     /// <summary>重なる数字がなくなるまで、上(-1)か下(+1)にずらす。</summary>
-    private Vector2 Stack(in LiveNumber number, Vector2 from, int direction, float basePx)
+    private Vector2 Stack(in LiveNumber number, Vector2 from, int direction, in GlyphSizes sizes)
     {
+        var basePx = sizes.Base;
         var position = from;
-        var width = WidthPx(number, basePx);
-        var row = RowPx(number, basePx);
+        var width = WidthPx(number, sizes);
+        var row = RowPx(number, sizes);
         var atBody = NumberStyle.Of(number.Kind).AtBody;
 
         // 1回ごとに必ず1つ以上の数字を越えるので、数字の数だけ繰り返せば終わる。
@@ -285,10 +312,10 @@ internal sealed class NumberBoard
                 if (!atBody && NumberStyle.Of(other.Kind).AtBody) continue;
 
                 var there = Origin(other, basePx) + other.Offset;
-                if (MathF.Abs(there.X - position.X) >= ((width + WidthPx(other, basePx)) / 2f) + (Gap * basePx)) continue;
+                if (MathF.Abs(there.X - position.X) >= ((width + WidthPx(other, sizes)) / 2f) + (Gap * basePx)) continue;
 
                 // 上下の間隔は、下にある数字が跳ねる分だけ必要になる。
-                var otherRow = RowPx(other, basePx);
+                var otherRow = RowPx(other, sizes);
                 if (position.Y <= there.Y - otherRow || position.Y >= there.Y + row) continue;
                 next = direction < 0 ? MathF.Min(next, there.Y - otherRow) : MathF.Max(next, there.Y + row);
             }
@@ -300,10 +327,12 @@ internal sealed class NumberBoard
         return position;
     }
 
-    private static float WidthPx(in LiveNumber number, float basePx) => number.WidthRatio * NumberStyle.Of(number.Kind).SizeRatio * basePx;
+    private static float WidthPx(in LiveNumber number, in GlyphSizes sizes)
+        => number.WidthRatio * NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind);
 
     /// <summary>1段の高さ。</summary>
-    private static float RowPx(in LiveNumber number, float basePx) => MathF.Ceiling(NumberStyle.Of(number.Kind).RowRatio * basePx);
+    private static float RowPx(in LiveNumber number, in GlyphSizes sizes)
+        => MathF.Ceiling(NumberStyle.Of(number.Kind).RowRatio * sizes.Base * sizes.ScaleOf(number.Kind));
 
     /// <summary>位置を決めた時点と画面に出る時点の、カメラの動きによるずれ(ピクセル)の記録。</summary>
     private struct Drift

@@ -4,20 +4,44 @@ using System.Runtime.CompilerServices;
 
 namespace DamageWave.Rendering;
 
-/// <summary>文字の番号の並び。10桁の数字と「!!」が入る長さ。</summary>
+/// <summary>文字の番号の並び。10桁の数字、カンマ3つ、「!!」が入る長さ。</summary>
 [InlineArray(LiveNumber.MaxLength)]
 internal struct GlyphRow
 {
     private byte first;
 }
 
+/// <summary>
+/// 画像1枚を置く場所。TopLeft は画像の左上の角が来る位置で、Scale(倍率)も Angle(ラジアン、時計回りが正)も、その角を中心にする。
+/// </summary>
+internal readonly record struct Placement(Vector2 TopLeft, Vector2 Scale, float Alpha, float Angle = 0f)
+{
+    public byte AlphaByte => (byte)((Math.Clamp(Alpha, 0f, 1f) * 255f) + 0.5f);
+
+    /// <summary>画像の左上から offset だけ離れた点が、画面のどこに来るか。</summary>
+    public Vector2 Corner(Vector2 offset) => TopLeft + Turn(offset * Scale, Angle);
+
+    public static Vector2 Turn(Vector2 value, float angle)
+    {
+        var (sin, cos) = MathF.SinCos(angle);
+        return new Vector2((value.X * cos) - (value.Y * sin), (value.X * sin) + (value.Y * cos));
+    }
+}
+
 /// <summary>画面に出ている数字1つ。使い回す配列に置くので、出すたびにメモリを確保しない。</summary>
 internal struct LiveNumber
 {
-    public const int MaxLength = 12;
+    public const int MaxLength = 15;
 
-    private const float DigitAdvance = 1.07f;
-    private const float BangAdvance = 0.50f;
+    /// <summary>叩きつけで拡大の中心になる、ベースラインからの高さ。数字の高さの真ん中にあたる。</summary>
+    public const float Middle = 0.357f;
+
+    /// <summary>横に走る光の線の、全長(数字の幅に対する比)と太さ(文字サイズに対する比)。</summary>
+    public const float StreakLength = 1.9f;
+    public const float StreakThickness = 0.36f;
+
+    /// <summary>残像のいちばん濃いときの不透明度。</summary>
+    private const float EchoAlpha = 0.95f;
 
     public bool Active;
     public NumberKind Kind;
@@ -47,73 +71,278 @@ internal struct LiveNumber
     public Vector2 Offset;
     public bool Placed;
 
+    /// <summary>書体。文字の間隔が決まるので、必ず画像の書体とそろえる。</summary>
+    public NumberFace Face;
+
+    /// <summary>叩きつけで飛ばす火花の数と、そのばらつきを決める番号。</summary>
+    public int Sparks;
+    public uint Seed;
+
+    /// <summary>左右の中央からずらす長さ。カウントアップの途中で、まだ出していない「!」の場所を空けるのに使う。</summary>
+    private float shift;
     private GlyphRow glyphs;
     private int digits;
+    private int commas;
+    private int bangs;
+    private bool separated;
+
+    public uint Value { get; private set; }
 
     public int Length { get; private set; }
 
     /// <summary>左右の幅。文字サイズに対する比。</summary>
-    public readonly float WidthRatio => (digits * DigitAdvance) + ((Length - digits) * BangAdvance);
+    public readonly float WidthRatio
+    {
+        get
+        {
+            var advance = FaceMetrics.Of(Face);
+            return (digits * advance.Digit) + ((Length - digits - commas) * advance.Bang) + (commas * advance.Comma);
+        }
+    }
 
     /// <summary>跳ねる高さと光まで含めた、数字が描かれうる範囲。</summary>
-    public readonly ScreenRect Bounds(float basePx, float bounce = 1f)
+    public readonly ScreenRect Bounds(GlyphSheet sheet, float bounce = 1f, SlamEffects effects = default)
     {
-        var style = NumberStyle.Of(Kind);
-        var px = basePx * style.SizeRatio;
+        var px = sheet.Sizes.PxOf(Kind);
+        var motion = MotionOn(sheet);
+        if (motion == MotionStyle.Slam)
+        {
+            // いちばん大きいときの数字と強い光、伸びきった光の線、広がりきった残像、揺れが入る大きさ。
+            var side = WidthRatio / 2f;
+            var reach = new Vector2(MathF.Max((side * Motion.SlamStartScale) + 1.9f, side * StreakLength), 2.5f);
+            if (effects.Echo > 0f) reach = Vector2.Max(reach, new Vector2(side + 0.3f, 0.8f) * effects.EchoSpread);
+            reach += new Vector2(0.2f);
+            if (Sparks > 0)
+            {
+                var flight = (Spark.Farthest * effects.SparkReach) + 0.5f;
+                reach = Vector2.Max(reach, new Vector2(side + flight, flight));
+            }
+            var middle = Position - new Vector2(0f, Middle * px);
+            return new ScreenRect(middle - (reach * px), middle + (reach * px));
+        }
+
         var half = (WidthRatio / 2f) + 0.5f;
         return new ScreenRect(
-            Position - (new Vector2(half, 1.3f + (style.Peak * bounce)) * px),
+            Position - (new Vector2(half, 1.3f + (motion == MotionStyle.Count ? Motion.CountRise : NumberStyle.Of(Kind).Peak * bounce)) * px),
             Position + (new Vector2(half, 0.9f) * px));
     }
 
-    /// <summary>画面上の決まった位置に出す数字。</summary>
-    public static LiveNumber Create(NumberKind kind, uint value, int bangs, Vector2 position, double startMs)
+    /// <summary>画面上の決まった位置に出す数字。separated なら、3桁ごとにカンマを入れる。</summary>
+    public static LiveNumber Create(NumberKind kind, uint value, int bangs, bool separated, Vector2 position, double startMs)
     {
-        var number = new LiveNumber { Active = true, Visible = true, Kind = kind, StartMs = startMs, Position = ScreenAnchor.Round(position) };
+        var number = new LiveNumber { Active = true, Visible = true, Kind = kind, Value = value, StartMs = startMs, Position = ScreenAnchor.Round(position), separated = separated };
 
         var digits = 1;
         for (var rest = value / 10; rest > 0; rest /= 10) digits++;
-        for (var i = digits - 1; i >= 0; i--)
+        number.digits = digits;
+        number.commas = separated ? (digits - 1) / 3 : 0;
+
+        // 右端の桁から左へ、3桁置くごとにカンマをはさむ。
+        var at = digits + number.commas;
+        bangs = Math.Clamp(bangs, 0, 2);
+        number.bangs = bangs;
+        number.Length = at + bangs;
+        for (var i = 0; i < bangs; i++)
+            number.glyphs[at + i] = GlyphRasterizer.BangGlyph;
+
+        for (var i = 0; i < digits; i++)
         {
-            number.glyphs[i] = (byte)(value % 10);
+            if (separated && i > 0 && i % 3 == 0) number.glyphs[--at] = GlyphRasterizer.CommaGlyph;
+            number.glyphs[--at] = (byte)(value % 10);
             value /= 10;
         }
 
-        bangs = Math.Clamp(bangs, 0, 2);
-        for (var i = 0; i < bangs; i++)
-            number.glyphs[digits + i] = GlyphRasterizer.BangGlyph;
-
-        number.digits = digits;
-        number.Length = digits + bangs;
         return number;
     }
 
     /// <summary>ゲーム内の対象に追従する数字。</summary>
-    public static LiveNumber Create(NumberKind kind, uint value, int bangs, Target target, Vector3 feet, float head, double startMs)
-        => Create(kind, value, bangs, default, startMs) with { Visible = false, InWorld = true, Target = target, Feet = feet, Head = head };
+    public static LiveNumber Create(NumberKind kind, uint value, int bangs, bool separated, Target target, Vector3 feet, float head, double startMs)
+        => Create(kind, value, bangs, separated, default, startMs) with { Visible = false, InWorld = true, Target = target, Feet = feet, Head = head };
+
+    /// <summary>その画像での、この数字の動き。0 は数え上げられないので、カウントアップの代わりに波打たせる。</summary>
+    public readonly MotionStyle MotionOn(GlyphSheet sheet)
+    {
+        var motion = sheet.Motions.Of(Kind);
+        return motion == MotionStyle.Count && Value == 0 ? MotionStyle.Wave : motion;
+    }
+
+    /// <summary>カウントアップの、その時点の値を並べた数字。「!」は値が揃ってから出すが、そのとき横へずれないよう、はじめから場所を空けておく。</summary>
+    public readonly LiveNumber Counting(in CountPose pose)
+        => Create(Kind, pose.Value, pose.Settled ? bangs : 0, separated, Position, StartMs) with { Face = Face, shift = pose.Settled ? 0f : -bangs * FaceMetrics.Of(Face).Bang / 2f };
 
     /// <summary>index 番目の文字の、<see cref="GlyphSheet.Sprites"/> での番号。</summary>
-    public readonly int SpriteIndex(int index, bool glow) => GlyphSheet.IndexOf(Kind, glyphs[index], glow);
+    public readonly int SpriteIndex(int index, GlyphLayer layer) => GlyphSheet.IndexOf(Kind, glyphs[index], layer);
 
     /// <summary>index 番目の文字を、どの画像でどこに描くか。描くものがなければ false。</summary>
-    public readonly bool TryPlace(GlyphSheet sheet, int index, bool glow, float ageMs, out Sprite sprite, out Vector2 topLeft, out float alpha, float bounce = 1f)
+    public readonly bool TryPlace(GlyphSheet sheet, int index, GlyphLayer layer, float ageMs, out Sprite sprite, out Vector2 topLeft, out float alpha, float bounce = 1f)
     {
-        var style = NumberStyle.Of(Kind);
-        var pose = style.Pose(ageMs, index, bounce);
-        sprite = sheet.Get(Kind, glyphs[index], glow);
-        alpha = pose.Alpha;
+        var (center, turn) = Slot(index);
+        var pose = NumberStyle.Of(Kind).Pose(ageMs, turn, bounce);
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        alpha = layer is GlyphLayer.LandingGlow or GlyphLayer.LandingFlash ? pose.Alpha * Motion.LandingLight(ageMs, turn) : pose.Alpha;
         topLeft = default;
         if (sprite.IsEmpty || alpha <= 0f) return false;
 
-        var px = sheet.BasePx * style.SizeRatio;
-        var left = -WidthRatio / 2f;
-        var center = index < digits
-            ? left + ((index + 0.5f) * DigitAdvance)
-            : left + (digits * DigitAdvance) + ((index - digits + 0.5f) * BangAdvance);
-
         // 止まっているときににじまないよう、ピクセルの境目に合わせる。
         // Position を足す前に丸めるので、数字全体が動いても桁の間隔は変わらない。
+        var px = sheet.Sizes.PxOf(Kind);
         topLeft = Position + new Vector2(MathF.Round(center * px), -pose.Height * px) + sprite.Offset;
         return true;
+    }
+
+    /// <summary><see cref="Counting"/> で並べた数字の、index 番目の文字を描く場所。描くものがなければ false。</summary>
+    public readonly bool TryPlaceCount(GlyphSheet sheet, int index, GlyphLayer layer, in CountPose pose, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        var alpha = layer is GlyphLayer.SettleGlow or GlyphLayer.SettleFlash ? pose.Alpha * pose.Light : pose.Alpha;
+        if (sprite.IsEmpty || alpha <= 0f) return false;
+
+        var px = sheet.Sizes.PxOf(Kind);
+        var spot = new Vector2(MathF.Round((Slot(index).Center + shift) * px), -pose.Height * px);
+        place = new Placement(Position + spot + sprite.Offset, Vector2.One, alpha);
+        return true;
+    }
+
+    /// <summary>動かない数字の、index 番目の文字。center は数字の真ん中、zoom は画像に掛ける倍率。描くものがなければ false。</summary>
+    public readonly bool TryPlaceStill(GlyphSheet sheet, int index, GlyphLayer layer, Vector2 center, float zoom, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        if (sprite.IsEmpty) return false;
+
+        var spot = ScreenAnchor.Round(center + (new Vector2(Slot(index).Center, Middle) * sheet.Sizes.PxOf(Kind) * zoom));
+        place = new Placement(spot + (sprite.Offset * zoom), new Vector2(zoom), 1f);
+        return true;
+    }
+
+    /// <summary>叩きつけている数字の、index 番目の文字を描く場所。描くものがなければ false。</summary>
+    public readonly bool TryPlaceSlam(GlyphSheet sheet, int index, GlyphLayer layer, in SlamPose pose, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        var alpha = pose.Alpha * layer switch
+        {
+            GlyphLayer.SlamStrong => pose.Strong,
+            GlyphLayer.SlamFlash => pose.Flash,
+            _ => 1f,
+        };
+        if (sprite.IsEmpty || alpha <= 0f) return false;
+
+        var px = sheet.Sizes.PxOf(Kind);
+        var (center, _) = Slot(index);
+        if (layer is GlyphLayer.Glow or GlyphLayer.Body)
+        {
+            // 落ち着いたあとは、波打つ数字と同じく、ピクセルの境目に合わせてくっきり描く。
+            place = new Placement(Position + new Vector2(MathF.Round(center * px), 0f) + sprite.Offset, Vector2.One, alpha);
+            return true;
+        }
+
+        place = Enlarged(sprite, center, pose.Scale, pose.Shake, GlyphRasterizer.DetailOf(layer, px), px, alpha);
+        return true;
+    }
+
+    /// <summary>数字の高さの真ん中を中心に、zoom 倍にした文字の場所。</summary>
+    private readonly Placement Enlarged(in Sprite sprite, float center, float zoom, Vector2 shake, float detail, float px, float alpha)
+    {
+        var spot = new Vector2(center * zoom, Middle * (zoom - 1f)) + shake;
+        var scale = zoom / detail;
+        return new Placement(Position + (spot * px) + (sprite.Offset * scale), new Vector2(scale), alpha);
+    }
+
+    /// <summary>叩きつけの残像の、index 番目の文字。描くものがなければ false。</summary>
+    public readonly bool TryPlaceEcho(GlyphSheet sheet, int index, in SlamPose pose, in SlamEffects effects, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Get(Kind, glyphs[index], GlyphLayer.SlamEcho);
+        var alpha = EchoAlpha * effects.Echo * pose.Echo;
+        if (sprite.IsEmpty || alpha <= 0f) return false;
+
+        var px = sheet.Sizes.PxOf(Kind);
+        var zoom = float.Lerp(1f, effects.EchoSpread, pose.EchoStep);
+        place = Enlarged(sprite, Slot(index).Center, zoom, pose.Shake, GlyphRasterizer.DetailOf(GlyphLayer.SlamEcho, px), px, alpha);
+        return true;
+    }
+
+    /// <summary>左から右へ走る光の、index 番目の文字。描くものがなければ false。</summary>
+    public readonly bool TryPlaceShine(GlyphSheet sheet, int index, GlyphLayer layer, float ageMs, in SlamPose pose, in SlamEffects effects, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        var (center, turn) = Slot(index);
+        var alpha = Motion.ShineLight(ageMs, turn) * effects.Shine * pose.Alpha;
+        if (sprite.IsEmpty || alpha <= 0f) return false;
+
+        // 走り出すのは大きさが落ち着いたあとなので、本体と同じ場所に重ねる。
+        place = new Placement(Position + new Vector2(MathF.Round(center * sheet.Sizes.PxOf(Kind)), 0f) + sprite.Offset, Vector2.One, alpha);
+        return true;
+    }
+
+    /// <summary>叩きつけの火花の、index 番目の1本。揺れには合わせない。glow は、にじむ光を付けるか。behind は、数字の後ろに描く分か。描くものがなければ false。</summary>
+    public readonly bool TryPlaceSpark(GlyphSheet sheet, int index, float ageMs, bool glow, bool behind, in SlamEffects effects, out int spriteIndex, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = default;
+        spriteIndex = 0;
+        if (!Spark.TryPose(index, effects, Sparks, WidthRatio, Seed, ageMs, out var spark) || spark.Behind != behind) return false;
+
+        spriteIndex = GlyphSheet.SparkIndex(Kind, spark.Look, plain: !glow);
+        sprite = sheet.Sprites[spriteIndex];
+        if (sprite.IsEmpty) return false;
+
+        var px = sheet.Sizes.PxOf(Kind);
+        var shape = SparkShape.Of(spark.Look);
+        var inner = sprite.Size - new Vector2(2f);
+        var scale = new Vector2(shape.Width, shape.Half * 2f) * px / inner * spark.Size;
+
+        // 画像の中の先端(余白の1ピクセル内側から測った位置)を、飛んでいる先端に合わせる。
+        var tip = new Vector2(1f + ((shape.Tail + shape.Length) / shape.Width * inner.X), sprite.Size.Y / 2f);
+        var angle = MathF.Atan2(spark.Direction.Y, spark.Direction.X);
+        var at = Position + ((new Vector2(0f, -Middle) + spark.Tip) * px);
+        place = new Placement(at - Placement.Turn(tip * scale, angle), scale, spark.Alpha, angle);
+        return true;
+    }
+
+    /// <summary>叩きつけたときに横へ走る光の線。描くものがなければ false。</summary>
+    public readonly bool TryPlaceStreak(GlyphSheet sheet, in SlamPose pose, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        sprite = sheet.Streak(Kind);
+        if (sprite.IsEmpty || pose.Streak <= 0f) return false;
+
+        var px = sheet.Sizes.PxOf(Kind);
+        var size = new Vector2(WidthRatio * StreakLength, StreakThickness) * pose.StreakScale * px;
+        var scale = size / (sprite.Size - new Vector2(2f));
+        var middle = Position + ((new Vector2(0f, -Middle) + pose.Shake) * px);
+        place = new Placement(middle - (sprite.Size * scale / 2f), scale, pose.Streak);
+        return true;
+    }
+
+    /// <summary>
+    /// index 番目の文字枠の中央(数字全体の中央からの距離。文字サイズに対する比)と、跳ねる順番。
+    /// カンマは左の桁と一緒に跳ねるので、カンマを入れても、桁が跳ねる速さは変わらない。
+    /// </summary>
+    private readonly (float Center, int Turn) Slot(int index)
+    {
+        var advance = FaceMetrics.Of(Face);
+        var left = -WidthRatio / 2f;
+        var body = digits + commas;
+        if (index >= body)
+        {
+            var bang = index - body;
+            return (left + (digits * advance.Digit) + (commas * advance.Comma) + ((bang + 0.5f) * advance.Bang), digits + bang);
+        }
+
+        // カンマより前にある、1〜3桁のかたまり。カンマがなければ全部の桁。
+        var lead = digits - (commas * 3);
+        if (index < lead) return (left + ((index + 0.5f) * advance.Digit), index);
+
+        // そのあとは「カンマと3桁」の4文字ずつの繰り返し。
+        var (group, place) = Math.DivRem(index - lead, 4);
+        var before = lead + (group * 3);
+        if (place == 0) return (left + (before * advance.Digit) + ((group + 0.5f) * advance.Comma), before - 1);
+
+        var digit = before + place - 1;
+        return (left + ((digit + 0.5f) * advance.Digit) + ((group + 1) * advance.Comma), digit);
     }
 }

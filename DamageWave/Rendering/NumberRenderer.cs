@@ -1,10 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Numerics;
-using System.Threading;
-using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
 
@@ -13,37 +10,24 @@ namespace DamageWave.Rendering;
 /// <summary>用意した文字の画像を並べて、数字を描く。</summary>
 internal sealed class NumberRenderer : IDisposable
 {
-    private readonly ITextureProvider textures;
-    private readonly IPluginLog log;
     private readonly IScene scene;
-    private readonly string fontPath;
-    private readonly CancellationTokenSource cancel = new();
+    private readonly GlyphAtlas atlas;
     private readonly NumberBoard board = new();
     private readonly UiCover cover;
     private readonly ScreenSink screenSink = new();
-    private readonly object gate = new();
     private Look look;
     private AnimationClock clock;
     private DrawCost cost;
+    private uint seed;
 
-    /// <summary>今使っている画像。描画の側だけが触る。</summary>
-    private Atlas? atlas;
-
-    /// <summary>できあがって、差し替えを待っている画像。</summary>
-    private Atlas? next;
     private int atlasVersion;
-    private bool building;
     private bool disposed;
 
-    private sealed record Atlas(GlyphSheet Sheet, IDalamudTextureWrap Texture);
-
-    public NumberRenderer(ITextureProvider textures, IScene scene, IPluginLog log, string fontPath, in Look look)
+    public NumberRenderer(ITextureProvider textures, IScene scene, IPluginLog log, string fontFolder, in Look look)
     {
-        this.textures = textures;
         this.scene = scene;
-        this.log = log;
-        this.fontPath = fontPath;
         this.look = look;
+        atlas = new GlyphAtlas(textures, log, fontFolder, "glyphs");
         board.Limit = look.Limit;
         board.EnemyRaise = look.EnemyRaise;
         cover = new UiCover(textures, scene, log);
@@ -51,18 +35,21 @@ internal sealed class NumberRenderer : IDisposable
     }
 
     /// <summary>画像の準備に失敗した理由。成功または準備中なら null。</summary>
-    public string? Failure { get; private set; }
+    public string? Failure => atlas.Failure;
 
-    public bool Ready => atlas is not null;
+    public bool Ready => atlas.Current is not null;
 
-    public GlyphSheet? Sheet => atlas?.Sheet;
+    public GlyphSheet? Sheet => atlas.Current?.Sheet;
 
     /// <summary>今の画像。差し替わるたびに Version が変わる。</summary>
     public (GlyphSheet Sheet, IDalamudTextureWrap Texture, int Version)? CurrentAtlas
-        => atlas is { } current ? (current.Sheet, current.Texture, atlasVersion) : null;
+        => atlas.Current is { } current ? (current.Sheet, current.Texture, atlasVersion) : null;
 
-    /// <summary>今の画像の、通常ダメージの文字の大きさ。</summary>
-    public float BasePx => atlas?.Sheet.BasePx ?? look.BasePx;
+    /// <summary>今の画像の文字の大きさ。</summary>
+    public GlyphSizes Sizes => Sheet?.Sizes ?? look.Sizes;
+
+    /// <summary>今選ばれている、種類ごとの動き。</summary>
+    public KindMotions Motions => look.Motions;
 
     /// <summary>再生速度を掛けた時刻。数字を出した時刻と経過時間は、すべてこれで測る。</summary>
     public double AnimationMs => clock.Ms;
@@ -73,59 +60,66 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>見た目の設定を変える。出ている途中の数字にも、次のフレームから効く。</summary>
     public void Apply(in Look value)
     {
-        var repaint = value.BasePx != look.BasePx || value.Palette != look.Palette;
-        lock (gate) look = value;
+        look = value;
         board.Limit = value.Limit;
         board.EnemyRaise = value.EnemyRaise;
-
-        // 文字の画像は作り直しに少しかかるので、できるまでは今の画像で描き続ける。
-        if (repaint) RequestAtlas();
+        RequestAtlas();
     }
 
-    /// <summary>今の設定で画像を作り始める。作っている途中なら、終わったときに続けて作り直す。</summary>
-    private void RequestAtlas()
-    {
-        lock (gate)
-        {
-            if (building || disposed) return;
-            building = true;
-        }
-
-        _ = BuildAtlasAsync(cancel.Token);
-    }
+    /// <summary>今の設定の画像を頼む。文字の画像は作り直しに少しかかるので、できるまでは今の画像で描き続ける。</summary>
+    private void RequestAtlas() => atlas.Request(new GlyphOrder(look.Sizes, look.Palette, look.Motions, look.Face));
 
     /// <summary>毎フレーム、数字を足す前に呼ぶ。</summary>
     public void BeginFrame(double nowMs)
     {
         clock.Advance(nowMs, look.Speed);
-
-        Atlas? ready;
-        lock (gate)
-        {
-            ready = next;
-            next = null;
-        }
-
-        if (ready is null) return;
-        atlas?.Texture.Dispose();
-        atlas = ready;
+        if (!atlas.Swap()) return;
         atlasVersion++;
+        board.Use(atlas.Current!.Sheet.Face);
     }
 
     /// <summary>画面上の決まった位置に出す。</summary>
     public void Spawn(NumberKind kind, uint value, int bangs, Vector2 position)
-        => board.Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, position, clock.Ms));
+        => Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, position, clock.Ms));
 
     /// <summary>ゲーム内の対象に追従させる。</summary>
     public void Spawn(NumberKind kind, uint value, int bangs, Target target, Vector3 feet, float head)
-        => board.Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, target, feet, head, clock.Ms));
+        => Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, target, feet, head, clock.Ms));
+
+    private void Add(LiveNumber number)
+    {
+        number.Face = Sheet?.Face ?? look.Face;
+        number.Seed = seed++;
+        number.Sparks = SparksOf(number.Kind);
+        board.Add(number);
+    }
+
+    private int SparksOf(NumberKind kind) => look.Motions.Of(kind) == MotionStyle.Slam ? look.Effects.Of(kind).Sparks : 0;
 
     public void Clear() => board.Clear();
+
+    /// <summary>
+    /// 設定画面の中に、見本の数字を1つ描く。ageMs は出してからの時間、sampleSeed は火花のばらつきを決める番号。
+    /// center は数字の高さの真ん中。波打つ数字は、跳ねる分だけ下に置く。
+    /// </summary>
+    public void DrawSample(ImDrawListPtr drawList, NumberKind kind, uint value, int bangs, Vector2 center, float ageMs, uint sampleSeed)
+    {
+        if (atlas.Current is not { } current) return;
+
+        var px = current.Sheet.Sizes.PxOf(kind);
+        var rise = current.Sheet.Motions.Of(kind) == MotionStyle.Wave ? NumberStyle.Of(kind).Peak * look.Bounce / 2f : 0f;
+        var number = LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, center + new Vector2(0f, (LiveNumber.Middle + rise) * px), 0);
+        number.Face = current.Sheet.Face;
+        number.Sparks = SparksOf(kind);
+        number.Seed = sampleSeed;
+        screenSink.Begin(drawList, current.Texture.Handle);
+        LayNumber(screenSink, current.Sheet, number, ageMs);
+    }
 
     /// <summary>描き終わったゲームの画面の上に、数字を重ねる。</summary>
     public void Draw(ImDrawListPtr drawList, double nowMs, Vector2 screenTopLeft, Vector2 screenSize)
     {
-        if (atlas is not { } current) return;
+        if (atlas.Current is not { } current) return;
 
         var busy = !board.IsEmpty;
         var started = Stopwatch.GetTimestamp();
@@ -133,7 +127,7 @@ internal sealed class NumberRenderer : IDisposable
         Lay(screenSink, current.Sheet, screenTopLeft, screenSize);
 
         var screen = new ScreenRect(screenTopLeft, screenTopLeft + screenSize);
-        cover.Draw(drawList, board.Numbers, screen, look, current.Sheet.BasePx, nowMs);
+        cover.Draw(drawList, board.Numbers, screen, look, current.Sheet, nowMs);
         if (busy) cost.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
@@ -141,7 +135,7 @@ internal sealed class NumberRenderer : IDisposable
     public void DrawTo(IGlyphSink sink, double nowMs, Vector2 screenTopLeft, Vector2 screenSize)
     {
         cover.Rest();
-        if (atlas is not { } current) return;
+        if (atlas.Current is not { } current) return;
 
         clock.Advance(nowMs, look.Speed);
         var busy = !board.IsEmpty;
@@ -155,115 +149,145 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>数字の位置を決め、文字を奥から順に渡す。</summary>
     private void Lay(IGlyphSink sink, GlyphSheet sheet, Vector2 screenTopLeft, Vector2 screenSize)
     {
-        board.Update(scene, clock.Ms, screenTopLeft, screenSize, sheet.BasePx);
+        board.Update(scene, clock.Ms, screenTopLeft, screenSize, sheet.Sizes);
 
-        // 自分に関わる数字が手前に来るよう、控えめな数字を先に描く。
-        LayGroup(sink, sheet, atBody: true);
-        LayGroup(sink, sheet, atBody: false);
+        // 自分に関わる数字が手前に来るよう、控えめな数字を先に描く。叩きつける数字は、いちばん手前にする。
+        for (var depth = 0; depth <= 2; depth++) LayGroup(sink, sheet, depth);
     }
 
-    private void LayGroup(IGlyphSink sink, GlyphSheet sheet, bool atBody)
+    private static int DepthOf(NumberKind kind, GlyphSheet sheet)
+    {
+        if (NumberStyle.Of(kind).AtBody) return 0;
+        return sheet.Motions.Of(kind) == MotionStyle.Slam ? 2 : 1;
+    }
+
+    private void LayGroup(IGlyphSink sink, GlyphSheet sheet, int depth)
     {
         foreach (ref readonly var number in board.Numbers)
         {
-            if (!number.Active || !number.Visible || NumberStyle.Of(number.Kind).AtBody != atBody) continue;
+            if (!number.Active || !number.Visible || DepthOf(number.Kind, sheet) != depth) continue;
 
-            // 隣の文字の光が数字の上にかからないよう、先に光をすべて描く。
-            var age = (float)(clock.Ms - number.StartMs);
-            if (look.Glow) LayGlyphs(sink, sheet, number, age, look.Bounce, glow: true);
-            LayGlyphs(sink, sheet, number, age, look.Bounce, glow: false);
+            LayNumber(sink, sheet, number, (float)(clock.Ms - number.StartMs));
         }
     }
 
-    private static void LayGlyphs(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, float bounce, bool glow)
+    private void LayNumber(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
+    {
+        switch (number.MotionOn(sheet))
+        {
+            case MotionStyle.Slam:
+                LaySlam(sink, sheet, number, age);
+                return;
+            case MotionStyle.Count:
+                LayCount(sink, sheet, number, age);
+                return;
+        }
+
+        // 隣の文字の光が数字の上にかからないよう、先に光をすべて描く。
+        var landing = look.Landing.Of(number.Kind);
+        if (look.Glow) LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.Glow);
+        if (look.Glow && landing) LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.LandingGlow);
+        LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.Body);
+        if (landing) LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.LandingFlash);
+    }
+
+    private static void LayGlyphs(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, float bounce, GlyphLayer layer)
     {
         for (var i = 0; i < number.Length; i++)
         {
-            if (!number.TryPlace(sheet, i, glow, age, out var sprite, out var topLeft, out var alpha, bounce)) continue;
-            sink.Add(number.SpriteIndex(i, glow), sprite, topLeft, (byte)((Math.Clamp(alpha, 0f, 1f) * 255f) + 0.5f));
+            if (!number.TryPlace(sheet, i, layer, age, out var sprite, out var topLeft, out var alpha, bounce)) continue;
+            sink.Add(number.SpriteIndex(i, layer), sprite, new Placement(topLeft, Vector2.One, alpha));
         }
     }
 
-    /// <summary>描き終わった画面の上に重ねる描き先。</summary>
-    private sealed class ScreenSink : IGlyphSink
+    /// <summary>カウントアップの数字。奥から、いつもの光、揃ったときの強い光、本体、文字の輝きの順に描く。</summary>
+    private void LayCount(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
     {
-        private ImDrawListPtr drawList;
-        private ImTextureID texture;
+        var pose = Motion.Count(age, number.Value);
+        if (pose.Alpha <= 0f) return;
 
-        public void Begin(ImDrawListPtr list, ImTextureID handle)
-        {
-            drawList = list;
-            texture = handle;
-        }
-
-        public void Add(int spriteIndex, in Sprite sprite, Vector2 topLeft, byte alpha)
-            => drawList.AddImage(texture, topLeft, topLeft + sprite.Size, sprite.UvMin, sprite.UvMax, ((uint)alpha << 24) | 0x00FFFFFFu);
+        var shown = number.Counting(pose);
+        var settle = pose.Light > 0f && look.Settle.Of(number.Kind);
+        if (look.Glow) LayCountGlyphs(sink, sheet, shown, pose, GlyphLayer.Glow);
+        if (look.Glow && settle) LayCountGlyphs(sink, sheet, shown, pose, GlyphLayer.SettleGlow);
+        LayCountGlyphs(sink, sheet, shown, pose, GlyphLayer.Body);
+        if (settle) LayCountGlyphs(sink, sheet, shown, pose, GlyphLayer.SettleFlash);
     }
 
-    private async Task BuildAtlasAsync(CancellationToken token)
+    private static void LayCountGlyphs(IGlyphSink sink, GlyphSheet sheet, in LiveNumber shown, in CountPose pose, GlyphLayer layer)
     {
-        try
+        for (var i = 0; i < shown.Length; i++)
         {
-            while (true)
-            {
-                float basePx;
-                Palette palette;
-                lock (gate) (basePx, palette) = (look.BasePx, look.Palette);
-
-                var sheet = await Task.Run(() => GlyphRasterizer.Build(fontPath, basePx, palette), token).ConfigureAwait(false);
-                var texture = await textures.CreateFromRawAsync(
-                    RawImageSpecification.Rgba32(sheet.Width, sheet.Height), sheet.Pixels, "DamageWave glyphs", token).ConfigureAwait(false);
-
-                lock (gate)
-                {
-                    if (disposed)
-                    {
-                        texture.Dispose();
-                        return;
-                    }
-
-                    next?.Texture.Dispose();
-                    next = new Atlas(sheet, texture);
-                    Failure = null;
-
-                    // 作っている間に設定がまた変わっていたら、最新の設定で作り直す。
-                    if (basePx == look.BasePx && palette == look.Palette)
-                    {
-                        building = false;
-                        break;
-                    }
-                }
-            }
-
-            log.Information("Glyphs ready");
+            if (shown.TryPlaceCount(sheet, i, layer, pose, out var sprite, out var place)) sink.Add(shown.SpriteIndex(i, layer), sprite, place);
         }
-        catch (OperationCanceledException)
+    }
+
+    /// <summary>叩きつける数字。奥から、横の光の線、残像、強い光、いつもの光、本体、走る光、文字の輝き、火花の順に描く。</summary>
+    private void LaySlam(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
+    {
+        var pose = Motion.Slam(age);
+        var settled = age >= Motion.SlamSettleMs;
+        var effects = look.Effects.Of(number.Kind);
+        if (look.Glow && number.TryPlaceStreak(sheet, pose, out var streak, out var line))
+            sink.Add(GlyphSheet.StreakIndex(number.Kind), streak, line);
+
+        LaySparks(sink, sheet, number, age, effects, behind: true);
+        for (var i = 0; i < number.Length; i++)
         {
-            // 準備中にプラグインが無効にされた。
+            if (!number.TryPlaceEcho(sheet, i, pose, effects, out var sprite, out var place)) break;
+            sink.Add(number.SpriteIndex(i, GlyphLayer.SlamEcho), sprite, place);
         }
-        catch (Exception ex)
+
+        if (look.Glow)
         {
-            lock (gate) building = false;
-            Failure = ex.Message;
-            log.Error(ex, "Could not prepare the glyphs");
+            LaySlamGlyphs(sink, sheet, number, pose, GlyphLayer.SlamStrong);
+            LaySlamGlyphs(sink, sheet, number, pose, settled ? GlyphLayer.Glow : GlyphLayer.SlamGlow);
+        }
+
+        LaySlamGlyphs(sink, sheet, number, pose, settled ? GlyphLayer.Body : GlyphLayer.SlamBody);
+        if (effects.Shine > 0f)
+        {
+            if (look.Glow) LayShine(sink, sheet, number, age, pose, effects, GlyphLayer.ShineGlow);
+            LayShine(sink, sheet, number, age, pose, effects, GlyphLayer.LandingFlash);
+        }
+
+        LaySlamGlyphs(sink, sheet, number, pose, GlyphLayer.SlamFlash);
+        LaySparks(sink, sheet, number, age, effects, behind: false);
+    }
+
+    private void LaySparks(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, in SlamEffects effects, bool behind)
+    {
+        // 火花は1本ずつ違う時刻に消えるので、描かないものがあっても続ける。
+        for (var i = 0; i < number.Sparks; i++)
+        {
+            if (number.TryPlaceSpark(sheet, i, age, look.Glow, behind, effects, out var index, out var sprite, out var place)) sink.Add(index, sprite, place);
+        }
+    }
+
+    private static void LayShine(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, in SlamPose pose, in SlamEffects effects, GlyphLayer layer)
+    {
+        for (var i = 0; i < number.Length; i++)
+        {
+            if (!number.TryPlaceShine(sheet, i, layer, age, pose, effects, out var sprite, out var place)) continue;
+            sink.Add(number.SpriteIndex(i, layer), sprite, place);
+        }
+    }
+
+    private static void LaySlamGlyphs(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, in SlamPose pose, GlyphLayer layer)
+    {
+        for (var i = 0; i < number.Length; i++)
+        {
+            if (!number.TryPlaceSlam(sheet, i, layer, pose, out var sprite, out var place)) continue;
+            sink.Add(number.SpriteIndex(i, layer), sprite, place);
         }
     }
 
     public void Dispose()
     {
-        lock (gate)
-        {
-            if (disposed) return;
-            disposed = true;
-            cancel.Cancel();
-            next?.Texture.Dispose();
-            next = null;
-            atlas?.Texture.Dispose();
-            atlas = null;
-        }
-
+        if (disposed) return;
+        disposed = true;
+        atlas.Dispose();
         cover.Dispose();
-        cancel.Dispose();
     }
 
     /// <summary>数字が出ているフレームで、このプラグインの描画にかかった時間。</summary>

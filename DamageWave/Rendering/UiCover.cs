@@ -36,7 +36,7 @@ internal sealed class UiCover(ITextureProvider textures, IScene scene, IPluginLo
     public string Stats => $"cover={(failed ? "failed" : screenCopy is null ? "idle" : "on")} covered={covered}";
 
     /// <summary>数字をすべて描いたあとに呼ぶ。</summary>
-    public void Draw(ImDrawListPtr drawList, ReadOnlySpan<LiveNumber> numbers, in ScreenRect screen, in Look look, float basePx, double nowMs)
+    public void Draw(ImDrawListPtr drawList, ReadOnlySpan<LiveNumber> numbers, in ScreenRect screen, in Look look, GlyphSheet sheet, double nowMs)
     {
         if (failed || screen.IsEmpty) return;
         if (!look.UnderUi || !AnyVisible(numbers))
@@ -59,7 +59,7 @@ internal sealed class UiCover(ITextureProvider textures, IScene scene, IPluginLo
         var size = screen.Max - screen.Min;
         for (var i = 0; i < count; i++)
         {
-            var part = ScreenRect.CoveredPart(rects[i], numbers, screen, basePx, look.Bounce);
+            var part = ScreenRect.CoveredPart(rects[i], numbers, screen, sheet, look.Bounce, look.Effects);
             if (part.IsEmpty) continue;
             drawList.AddImage(copy.Handle, part.Min, part.Max, (part.Min - screen.Min) / size, (part.Max - screen.Min) / size, 0xFFFFFFFFu);
             covered++;

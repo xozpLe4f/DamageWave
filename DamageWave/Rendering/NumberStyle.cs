@@ -56,6 +56,15 @@ internal sealed record NumberStyle
     /// <summary>光の色。nullなら光も太らせる線もなく、黒い縁取りを付ける。</summary>
     public Rgb? Glow { get; init; }
 
+    /// <summary>エフェクトで外側へ広がる強い光の色。nullなら、着地の光などを付けない種類。</summary>
+    public Rgb? Strong { get; init; }
+
+    /// <summary>エフェクトで文字そのものが白く輝くときの色。</summary>
+    public Rgb Bright { get; init; }
+
+    /// <summary>叩きつけたときに横へ走る光の線の色。</summary>
+    public Rgb Streak { get; init; }
+
     /// <summary>頭上ではなく体の位置に出し、他の数字の後ろに描く。</summary>
     public bool AtBody { get; init; }
 
@@ -83,13 +92,16 @@ internal sealed record NumberStyle
         Middle = color,
         Bottom = color.Darker(0.28f),
         Glow = color.Darker(0.40f),
+        Strong = Strong is null ? null : color,
+        Bright = color.Lighter(0.88f),
+        Streak = color.Lighter(0.30f),
     };
 
     public static readonly Rgb Outline = Rgb.From(0x111111);
 
     private static readonly NumberStyle[] All =
     [
-        Blue(1.00f),
+        Blue(1.00f) with { Strong = Rgb.From(0x55D6FF), Bright = Rgb.From(0xF0FDFF), Streak = Rgb.From(0xB4EEFF) },
         Golden(),
         Golden(),
         Golden(),
@@ -106,7 +118,7 @@ internal sealed record NumberStyle
 
     private static NumberStyle Blue(float size) => Glowing(size, 0.70f, 0x8DF6FF, 0x55D6FF, 0x3A9BFF, 0x1487FF) with { OnEnemy = true };
 
-    private static NumberStyle Golden() => Glowing(1.00f, 1.00f, 0xFFF3B0, 0xFFD257, 0xFF9A2E, 0xE8650A) with { OnEnemy = true };
+    private static NumberStyle Golden() => Glowing(1.00f, 1.00f, 0xFFF3B0, 0xFFD257, 0xFF9A2E, 0xE8650A) with { OnEnemy = true, Strong = Rgb.From(0xFFB020), Bright = Rgb.From(0xFFF8DC), Streak = Rgb.From(0xFFE08A) };
 
     private static NumberStyle Glowing(float size, float peak, uint top, uint middle, uint bottom, uint glow) => new()
     {

@@ -17,7 +17,7 @@ internal readonly record struct ScreenRect(Vector2 Min, Vector2 Max)
     }
 
     /// <summary>ui のうち、数字がかかっている部分。なければ空。ピクセルの境目に合わせる。</summary>
-    public static ScreenRect CoveredPart(in ScreenRect ui, ReadOnlySpan<LiveNumber> numbers, in ScreenRect screen, float basePx, float bounce = 1f)
+    public static ScreenRect CoveredPart(in ScreenRect ui, ReadOnlySpan<LiveNumber> numbers, in ScreenRect screen, GlyphSheet sheet, float bounce = 1f, KindEffects effects = default)
     {
         var visible = ui.Intersect(screen);
         ScreenRect covered = default;
@@ -26,7 +26,7 @@ internal readonly record struct ScreenRect(Vector2 Min, Vector2 Max)
         foreach (ref readonly var number in numbers)
         {
             if (!number.Active || !number.Visible) continue;
-            var shared = visible.Intersect(number.Bounds(basePx, bounce));
+            var shared = visible.Intersect(number.Bounds(sheet, bounce, effects.Of(number.Kind)));
             if (!shared.IsEmpty) covered = covered.Union(shared);
         }
 

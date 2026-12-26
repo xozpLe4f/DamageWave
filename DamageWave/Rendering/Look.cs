@@ -1,7 +1,7 @@
 namespace DamageWave.Rendering;
 
 /// <summary>
-/// 設定で変えられる見た目。Speed と Bounce は、仕様書の動きを1とした倍率。
-/// EnemyRaise は、敵の上に出る数字の高さの調整(0 が頭の上、-1 が足元)。
+/// 設定で変えられる見た目。Face は数字の書体。Speed と Bounce は、仕様書の動きを1とした倍率。
+/// Landing は着地した桁を光らせる種類、Settle はカウントアップの値が揃ったときに光らせる種類、Motions は種類ごとの動き、Effects は叩きつけに足す、種類ごとのエフェクト。Commas は3桁ごとのカンマ。EnemyRaise は、敵の上に出る数字の高さの調整(0 が頭の上、-1 が足元)。
 /// </summary>
-internal readonly record struct Look(float BasePx, float Speed, float Bounce, float EnemyRaise, bool Glow, bool Marks, int Limit, bool UnderUi, Palette Palette);
+internal readonly record struct Look(NumberFace Face, GlyphSizes Sizes, float Speed, float Bounce, float EnemyRaise, bool Glow, KindSwitches Landing, KindSwitches Settle, KindMotions Motions, KindEffects Effects, bool Marks, bool Commas, int Limit, bool UnderUi, Palette Palette);
