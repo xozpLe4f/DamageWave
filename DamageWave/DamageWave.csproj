@@ -1,0 +1,17 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>1.5.2</Version>
+
+    <!-- エラーの場所を示す情報はDLLに入れたまま、作った人のPCのフォルダ名だけを入れない。 -->
+    <PathMap>$(MSBuildProjectDirectory)=/DamageWave</PathMap>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 起動時に文字の画像を作る System.Drawing のため。実行時はDalamudが読み込み済み。 -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**\*.*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
