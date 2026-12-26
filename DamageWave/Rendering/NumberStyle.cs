@@ -1,0 +1,129 @@
+namespace DamageWave.Rendering;
+
+/// <summary>見た目の種類。「!」の数は種類ではなく、数字ごとに決める。</summary>
+internal enum NumberKind : byte
+{
+    Normal,
+
+    /// <summary>ダイレクトヒットだけ。</summary>
+    Direct,
+
+    /// <summary>クリティカルヒットだけ。</summary>
+    Critical,
+
+    /// <summary>ダイレクトヒットとクリティカルヒットの両方。</summary>
+    CriticalDirect,
+    Heal,
+    Taken,
+
+    /// <summary>自分の継続ダメージ。色と動きは通常ダメージと同じで、文字だけ小さい。</summary>
+    DamageOverTime,
+    Other,
+    Ally,
+}
+
+/// <summary>0xRRGGBB の色。</summary>
+internal readonly record struct Rgb(byte R, byte G, byte B)
+{
+    private static readonly Rgb Black = new(0, 0, 0);
+    private static readonly Rgb White = new(255, 255, 255);
+
+    public uint Hex => ((uint)R << 16) | ((uint)G << 8) | B;
+
+    public static Rgb From(uint hex) => new((byte)(hex >> 16), (byte)(hex >> 8), (byte)hex);
+
+    public Rgb Lighter(float amount) => Lerp(this, White, amount);
+
+    public Rgb Darker(float amount) => Lerp(this, Black, amount);
+
+    public static Rgb Lerp(Rgb a, Rgb b, float t) => new(
+        (byte)(a.R + ((b.R - a.R) * t) + 0.5f),
+        (byte)(a.G + ((b.G - a.G) * t) + 0.5f),
+        (byte)(a.B + ((b.B - a.B) * t) + 0.5f));
+}
+
+/// <summary>仕様書2章と4章の値に、あとから決めた変更を加えたもの。長さは文字サイズに対する比。</summary>
+internal sealed record NumberStyle
+{
+    public required float SizeRatio { get; init; }
+
+    public required Rgb Top { get; init; }
+
+    public required Rgb Middle { get; init; }
+
+    public required Rgb Bottom { get; init; }
+
+    /// <summary>光の色。nullなら光も太らせる線もなく、黒い縁取りを付ける。</summary>
+    public Rgb? Glow { get; init; }
+
+    /// <summary>頭上ではなく体の位置に出し、他の数字の後ろに描く。</summary>
+    public bool AtBody { get; init; }
+
+    /// <summary>自分の攻撃。敵の上に出るので、設定で高さを変えられる。</summary>
+    public bool OnEnemy { get; init; }
+
+    /// <summary>縦に並べるときの1段の高さ。文字の基準サイズに対する比。</summary>
+    public float RowRatio => AtBody ? 0.60f : 1.15f * SizeRatio;
+
+    public float Peak { get; init; } = 0.70f;
+
+    public float MaxAlpha { get; init; } = 1f;
+
+    /// <summary>bounce は跳ねる高さの倍率。</summary>
+    public GlyphPose Pose(float ageMs, int index, float bounce = 1f)
+    {
+        var pose = Motion.Wave(ageMs, index, Peak * bounce);
+        return pose with { Alpha = pose.Alpha * MaxAlpha };
+    }
+
+    /// <summary>1色から、上は明るく、下は暗い濃淡と、さらに暗い光を作る。</summary>
+    public NumberStyle WithColor(Rgb color) => this with
+    {
+        Top = color.Lighter(0.45f),
+        Middle = color,
+        Bottom = color.Darker(0.28f),
+        Glow = color.Darker(0.40f),
+    };
+
+    public static readonly Rgb Outline = Rgb.From(0x111111);
+
+    private static readonly NumberStyle[] All =
+    [
+        Blue(1.00f),
+        Golden(),
+        Golden(),
+        Golden(),
+        Glowing(0.66f, 0.70f, 0xD6FFB8, 0x86EE7A, 0x2FBF5B, 0x0F9A45),
+        Glowing(0.66f, 0.70f, 0xFFC2B5, 0xFF7561, 0xE8322E, 0xB80F18),
+        Blue(0.48f),
+        Plain(0.38f, 0xD1D1D1, 0.60f) with { AtBody = true },
+        Plain(0.38f, 0xFF7561, 0.60f) with { AtBody = true },
+    ];
+
+    public static int Count => All.Length;
+
+    public static NumberStyle Of(NumberKind kind) => All[(int)kind];
+
+    private static NumberStyle Blue(float size) => Glowing(size, 0.70f, 0x8DF6FF, 0x55D6FF, 0x3A9BFF, 0x1487FF) with { OnEnemy = true };
+
+    private static NumberStyle Golden() => Glowing(1.00f, 1.00f, 0xFFF3B0, 0xFFD257, 0xFF9A2E, 0xE8650A) with { OnEnemy = true };
+
+    private static NumberStyle Glowing(float size, float peak, uint top, uint middle, uint bottom, uint glow) => new()
+    {
+        SizeRatio = size,
+        Peak = peak,
+        Top = Rgb.From(top),
+        Middle = Rgb.From(middle),
+        Bottom = Rgb.From(bottom),
+        Glow = Rgb.From(glow),
+    };
+
+    private static NumberStyle Plain(float size, uint color, float maxAlpha) => new()
+    {
+        SizeRatio = size,
+        MaxAlpha = maxAlpha,
+        Top = Rgb.From(color),
+        Middle = Rgb.From(color),
+        Bottom = Rgb.From(color),
+    };
+}
