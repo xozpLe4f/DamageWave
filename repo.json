@@ -3,9 +3,9 @@
     "Author": "xozpLe4f",
     "Name": "DamageWave",
     "InternalName": "DamageWave",
-    "AssemblyVersion": "1.5.2.0",
+    "AssemblyVersion": "1.16.0.0",
     "MinimumDalamudVersion": "15.0.5.0",
-    "Description": "標準のダメージと回復の数字を、左の桁から順に跳ねる数字に置き換えます。変わるのは自分の画面の見た目だけです。\n\n「/dwave」で設定画面を開き、種類ごとの表示、大きさ、速さなどを変えられます。「/dwave off」で標準の表示に戻ります。\n\nミス、無効、MP回復、バフとデバフの文字は、標準の表示のままです。\n\n【ご注意】\nFF14の利用規約は外部ツールの使用を禁止しています。見た目だけの変更でも、アカウント停止などの処分を受ける可能性があります。自己責任でお使いください。\n\n描き方の「ゲームのUIとして描く」は試験中です。不具合があると、ゲームが落ちることがあります。初期設定では使いません。\n\n設定画面とチャットの文面は日本語だけです。",
+    "Description": "標準のダメージと回復の数字を、左の桁から順に跳ねる数字に置き換えます。変わるのは自分の画面の見た目だけです。\n\n「/dwave」で設定画面を開き、種類ごとの表示、大きさ、速さなどを変えられます。「/dwave off」で標準の表示に戻ります。\n\nミス、無効、MP回復、バフとデバフの文字は、標準の表示のままです。",
     "ApplicableVersion": "any",
     "Tags": [
       "damage",
@@ -26,13 +26,13 @@
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/xozpLe4f/DamageWave",
     "IconUrl": "https://raw.githubusercontent.com/xozpLe4f/DamageWave/main/images/icon.png",
-    "Changelog": "最初の公開版です。",
+    "Changelog": "・自分の攻撃の動きを「波打つ」「カウントアップ」「叩きつける」から種類ごとに選べます。\n・叩きつけの残像、火花、光の波を種類ごとに調整できます。\n・数字の書体に「丸文字」を足しました。\n・種類ごとの大きさと、3桁ごとのカンマを設定できます。\n・設定画面を作り直しました。\n・初期設定が変わりました。両方が重なった攻撃は「叩きつける」、各桁の着地で光る、描画方式は「ゲームのUIとして描く」です。\n・保存済みの設定は、そのまま引き継がれます。",
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1798256655,
+    "LastUpdate": 1798281216,
     "DownloadCount": 0,
-    "DownloadLinkInstall": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.5.2/DamageWave.zip",
-    "DownloadLinkUpdate": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.5.2/DamageWave.zip",
-    "DownloadLinkTesting": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.5.2/DamageWave.zip"
+    "DownloadLinkInstall": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.16.0/DamageWave.zip",
+    "DownloadLinkUpdate": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.16.0/DamageWave.zip",
+    "DownloadLinkTesting": "https://github.com/xozpLe4f/DamageWave/releases/download/v1.16.0/DamageWave.zip"
   }
 ]
