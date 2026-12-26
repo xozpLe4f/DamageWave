@@ -1,6 +1,7 @@
 using System;
 using Dalamud.Configuration;
 using DamageWave.Rendering;
+using Newtonsoft.Json;
 
 namespace DamageWave;
 
@@ -17,7 +18,7 @@ public enum DisplayMode
     Hidden,
 }
 
-/// <summary>数字の描き方。番号で保存されるので、並びを変えない。</summary>
+/// <summary>数字の描画方式。番号で保存されるので、並びを変えない。</summary>
 public enum DrawMethod
 {
     /// <summary>描き終わったゲームの画面の上に重ねる。</summary>
@@ -32,6 +33,8 @@ public sealed class Settings : IPluginConfiguration
 {
     public const int MinSize = 20;
     public const int MaxSize = 72;
+    public const int MinScale = 50;
+    public const int MaxScale = 200;
     public const float MinSpeed = 0.5f;
     public const float MaxSpeed = 2.0f;
     public const float MaxBounce = 1.5f;
@@ -40,12 +43,15 @@ public sealed class Settings : IPluginConfiguration
     public const int MinLimit = 5;
     public const int MaxLimit = NumberBoard.Capacity;
 
+    /// <summary>色、大きさ、動き、エフェクトを別々に選べる種類。</summary>
+    internal static readonly NumberKind[] AttackKinds = [NumberKind.Normal, NumberKind.Direct, NumberKind.Critical, NumberKind.CriticalDirect];
+
     public int Version { get; set; } = 1;
 
     /// <summary>数字を置き換えるか。false なら、すべて標準の表示になる。</summary>
     public bool Enabled { get; set; } = true;
 
-    public DrawMethod Method { get; set; }
+    public DrawMethod Method { get; set; } = DrawMethod.GameUi;
 
     public DisplayMode Normal { get; set; }
 
@@ -65,8 +71,20 @@ public sealed class Settings : IPluginConfiguration
     /// <summary>他人が他人にかけた回復。専用の見た目はないので、Standard か Hidden のどちらか。</summary>
     public DisplayMode OthersHeal { get; set; } = DisplayMode.Hidden;
 
+    /// <summary>数字の書体。すべての種類に共通。</summary>
+    public NumberFace Face { get; set; }
+
     /// <summary>通常ダメージの文字の大きさ(ピクセル)。ほかの種類は、これに対する比で決まる。</summary>
     public int Size { get; set; } = 36;
+
+    /// <summary>自分の攻撃の種類ごとの大きさ(%)。Size に掛ける。</summary>
+    public int NormalScale { get; set; } = 100;
+
+    public int DirectScale { get; set; } = 100;
+
+    public int CriticalScale { get; set; } = 100;
+
+    public int CriticalDirectScale { get; set; } = 100;
 
     public float Speed { get; set; } = 1f;
 
@@ -78,8 +96,47 @@ public sealed class Settings : IPluginConfiguration
 
     public bool Glow { get; set; } = true;
 
+    /// <summary>自分の攻撃の、種類ごとの動き。</summary>
+    public MotionStyle NormalMotion { get; set; }
+
+    public MotionStyle DirectMotion { get; set; }
+
+    public MotionStyle CriticalMotion { get; set; }
+
+    public MotionStyle CriticalDirectMotion { get; set; } = MotionStyle.Slam;
+
+    /// <summary>叩きつけに足すエフェクト。自分の攻撃の種類ごとに選ぶ。</summary>
+    public EffectSettings NormalEffects { get; set; } = new();
+
+    public EffectSettings DirectEffects { get; set; } = new();
+
+    public EffectSettings CriticalEffects { get; set; } = new();
+
+    public EffectSettings CriticalDirectEffects { get; set; } = new();
+
+    /// <summary>着地した桁を光らせるか。自分の攻撃の種類ごとに選ぶ。波打つ種類だけに効く。</summary>
+    public bool NormalLanding { get; set; } = true;
+
+    public bool DirectLanding { get; set; } = true;
+
+    public bool CriticalLanding { get; set; } = true;
+
+    public bool CriticalDirectLanding { get; set; } = true;
+
+    /// <summary>カウントアップの値が揃った瞬間に光らせるか。カウントアップの種類だけに効く。</summary>
+    public bool NormalSettle { get; set; } = true;
+
+    public bool DirectSettle { get; set; } = true;
+
+    public bool CriticalSettle { get; set; } = true;
+
+    public bool CriticalDirectSettle { get; set; } = true;
+
     /// <summary>クリティカルの「!」と、ダイレクトヒットも重なったときの「!!」を付けるか。</summary>
     public bool Marks { get; set; } = true;
+
+    /// <summary>3桁ごとにカンマを入れるか。</summary>
+    public bool Commas { get; set; }
 
     /// <summary>同時に表示する数の上限。</summary>
     public int Limit { get; set; } = NumberBoard.DefaultLimit;
@@ -138,7 +195,161 @@ public sealed class Settings : IPluginConfiguration
         }
     }
 
-    internal Look ToLook() => new(Size, Speed, Bounce, EnemyHeight / 100f, Glow, Marks, Limit, UnderUi, Palette);
+    /// <summary>種類ごとの大きさ(%)。変えられない種類は、いつも 100。</summary>
+    internal int ScaleOf(NumberKind kind) => kind switch
+    {
+        NumberKind.Normal => NormalScale,
+        NumberKind.Direct => DirectScale,
+        NumberKind.Critical => CriticalScale,
+        NumberKind.CriticalDirect => CriticalDirectScale,
+        _ => 100,
+    };
+
+    internal void SetScale(NumberKind kind, int scale)
+    {
+        switch (kind)
+        {
+            case NumberKind.Normal: NormalScale = scale; break;
+            case NumberKind.Direct: DirectScale = scale; break;
+            case NumberKind.Critical: CriticalScale = scale; break;
+            case NumberKind.CriticalDirect: CriticalDirectScale = scale; break;
+        }
+    }
+
+    internal KindEffects Effects => new(NormalEffects.ToEffects(), DirectEffects.ToEffects(), CriticalEffects.ToEffects(), CriticalDirectEffects.ToEffects());
+
+    /// <summary>自分の攻撃の種類の、叩きつけのエフェクト。</summary>
+    internal EffectSettings EffectsOf(NumberKind kind) => kind switch
+    {
+        NumberKind.Normal => NormalEffects,
+        NumberKind.Direct => DirectEffects,
+        NumberKind.Critical => CriticalEffects,
+        NumberKind.CriticalDirect => CriticalDirectEffects,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private void SetEffects(NumberKind kind, EffectSettings effects)
+    {
+        switch (kind)
+        {
+            case NumberKind.Normal: NormalEffects = effects; break;
+            case NumberKind.Direct: DirectEffects = effects; break;
+            case NumberKind.Critical: CriticalEffects = effects; break;
+            case NumberKind.CriticalDirect: CriticalDirectEffects = effects; break;
+        }
+    }
+
+    // 1.13.1 までは、叩きつけるかどうかだけを保存していた。読むときだけ使い、書き出しはしない。
+    [JsonProperty("NormalSlam")]
+    private bool OldNormalSlam { set => NormalMotion = FromSlam(value); }
+
+    [JsonProperty("DirectSlam")]
+    private bool OldDirectSlam { set => DirectMotion = FromSlam(value); }
+
+    [JsonProperty("CriticalSlam")]
+    private bool OldCriticalSlam { set => CriticalMotion = FromSlam(value); }
+
+    [JsonProperty("CriticalDirectSlam")]
+    private bool OldCriticalDirectSlam { set => CriticalDirectMotion = FromSlam(value); }
+
+    private static MotionStyle FromSlam(bool on) => on ? MotionStyle.Slam : MotionStyle.Wave;
+
+    // 1.12.0 までは、エフェクトは4種類に共通だった。その保存ファイルを読んだときだけ、4種類すべてに同じ値を入れる。書き出しはしない。
+    [JsonProperty("Echo")]
+    private bool SharedEcho { set => ShareEffects(e => e.Echo = value); }
+
+    [JsonProperty("EchoStrength")]
+    private int SharedEchoStrength { set => ShareEffects(e => e.EchoStrength = value); }
+
+    [JsonProperty("EchoSpread")]
+    private int SharedEchoSpread { set => ShareEffects(e => e.EchoSpread = value); }
+
+    [JsonProperty("Sparks")]
+    private bool SharedSparks { set => ShareEffects(e => e.Sparks = value); }
+
+    [JsonProperty("SparkStyle")]
+    private SparkStyle SharedSparkStyle { set => ShareEffects(e => e.SparkStyle = value); }
+
+    [JsonProperty("SparkCount")]
+    private int SharedSparkCount { set => ShareEffects(e => e.SparkCount = value); }
+
+    [JsonProperty("SparkDistance")]
+    private int SharedSparkDistance { set => ShareEffects(e => e.SparkDistance = value); }
+
+    [JsonProperty("Shine")]
+    private bool SharedShine { set => ShareEffects(e => e.Shine = value); }
+
+    [JsonProperty("ShineStrength")]
+    private int SharedShineStrength { set => ShareEffects(e => e.ShineStrength = value); }
+
+    private void ShareEffects(Action<EffectSettings> change)
+    {
+        foreach (var kind in AttackKinds) change(EffectsOf(kind));
+    }
+
+    /// <summary>1つの種類の動きとエフェクトを、別の種類にも使う。色と大きさは変えない。</summary>
+    internal void CopyMotion(NumberKind from, NumberKind to)
+    {
+        SetMotion(to, Motions.Of(from));
+        SetLanding(to, Landing.Of(from));
+        SetSettle(to, Settle.Of(from));
+        SetEffects(to, EffectsOf(from).Copy());
+    }
+
+    /// <summary>1つの種類の色、大きさ、動き、エフェクトを初期値に戻す。</summary>
+    internal void ResetKind(NumberKind kind)
+    {
+        var initial = new Settings();
+        SetColor(kind, null);
+        SetScale(kind, initial.ScaleOf(kind));
+        SetMotion(kind, initial.Motions.Of(kind));
+        SetLanding(kind, initial.Landing.Of(kind));
+        SetSettle(kind, initial.Settle.Of(kind));
+        SetEffects(kind, initial.EffectsOf(kind));
+    }
+
+    internal KindMotions Motions => new(NormalMotion, DirectMotion, CriticalMotion, CriticalDirectMotion);
+
+    internal void SetMotion(NumberKind kind, MotionStyle motion)
+    {
+        switch (kind)
+        {
+            case NumberKind.Normal: NormalMotion = motion; break;
+            case NumberKind.Direct: DirectMotion = motion; break;
+            case NumberKind.Critical: CriticalMotion = motion; break;
+            case NumberKind.CriticalDirect: CriticalDirectMotion = motion; break;
+        }
+    }
+
+    internal KindSwitches Settle => new(NormalSettle, DirectSettle, CriticalSettle, CriticalDirectSettle);
+
+    internal void SetSettle(NumberKind kind, bool on)
+    {
+        switch (kind)
+        {
+            case NumberKind.Normal: NormalSettle = on; break;
+            case NumberKind.Direct: DirectSettle = on; break;
+            case NumberKind.Critical: CriticalSettle = on; break;
+            case NumberKind.CriticalDirect: CriticalDirectSettle = on; break;
+        }
+    }
+
+    internal KindSwitches Landing => new(NormalLanding, DirectLanding, CriticalLanding, CriticalDirectLanding);
+
+    internal void SetLanding(NumberKind kind, bool on)
+    {
+        switch (kind)
+        {
+            case NumberKind.Normal: NormalLanding = on; break;
+            case NumberKind.Direct: DirectLanding = on; break;
+            case NumberKind.Critical: CriticalLanding = on; break;
+            case NumberKind.CriticalDirect: CriticalDirectLanding = on; break;
+        }
+    }
+
+    internal GlyphSizes Sizes => new(Size, NormalScale / 100f, DirectScale / 100f, CriticalScale / 100f, CriticalDirectScale / 100f);
+
+    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette);
 
     /// <summary>見た目と種類ごとの扱いを初期値に戻す。置き換えのオンとオフは変えない。</summary>
     internal void Reset() => CopyFrom(new Settings { Enabled = Enabled });
@@ -153,8 +364,22 @@ public sealed class Settings : IPluginConfiguration
         }
 
         if (!Enum.IsDefined(Method)) Method = initial.Method;
+        if (!Enum.IsDefined(Face)) Face = initial.Face;
         if (OthersHeal is not (DisplayMode.Standard or DisplayMode.Hidden)) OthersHeal = initial.OthersHeal;
         Size = Math.Clamp(Size, MinSize, MaxSize);
+        NormalScale = Math.Clamp(NormalScale, MinScale, MaxScale);
+        DirectScale = Math.Clamp(DirectScale, MinScale, MaxScale);
+        CriticalScale = Math.Clamp(CriticalScale, MinScale, MaxScale);
+        CriticalDirectScale = Math.Clamp(CriticalDirectScale, MinScale, MaxScale);
+        foreach (var kind in AttackKinds)
+        {
+            if (!Enum.IsDefined(Motions.Of(kind))) SetMotion(kind, initial.Motions.Of(kind));
+
+            // 手で書き換えたファイルでは、中身がないこともある。
+            if (EffectsOf(kind) is null) SetEffects(kind, new EffectSettings());
+            EffectsOf(kind).Repair();
+        }
+
         Speed = float.IsFinite(Speed) ? Math.Clamp(Speed, MinSpeed, MaxSpeed) : initial.Speed;
         Bounce = float.IsFinite(Bounce) ? Math.Clamp(Bounce, 0f, MaxBounce) : initial.Bounce;
         EnemyHeight = Math.Clamp(EnemyHeight, MinEnemyHeight, MaxEnemyHeight);
@@ -171,12 +396,26 @@ public sealed class Settings : IPluginConfiguration
         Method = other.Method;
         foreach (var kind in Enum.GetValues<NumberKind>()) SetMode(kind, other.ModeOf(kind));
         OthersHeal = other.OthersHeal;
+        Face = other.Face;
         Size = other.Size;
+        NormalScale = other.NormalScale;
+        DirectScale = other.DirectScale;
+        CriticalScale = other.CriticalScale;
+        CriticalDirectScale = other.CriticalDirectScale;
         Speed = other.Speed;
         Bounce = other.Bounce;
         EnemyHeight = other.EnemyHeight;
         Glow = other.Glow;
+        foreach (var kind in AttackKinds)
+        {
+            SetMotion(kind, other.Motions.Of(kind));
+            SetLanding(kind, other.Landing.Of(kind));
+            SetSettle(kind, other.Settle.Of(kind));
+            SetEffects(kind, other.EffectsOf(kind).Copy());
+        }
+
         Marks = other.Marks;
+        Commas = other.Commas;
         Limit = other.Limit;
         UnderUi = other.UnderUi;
         NormalColor = other.NormalColor;

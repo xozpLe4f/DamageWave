@@ -10,6 +10,7 @@ using Dalamud.Plugin.Services;
 using DamageWave.Capture;
 using DamageWave.Native;
 using DamageWave.Rendering;
+using DamageWave.Ui;
 
 namespace DamageWave;
 
@@ -30,6 +31,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly CrashMark crashMark;
     private readonly WindowSystem windows = new("DamageWave");
     private readonly SettingsWindow settingsWindow;
+    private readonly DalamudFonts uiFonts;
+    private readonly SampleGlyphs samples;
     private readonly CaptureLog records = new();
     private readonly DamageCapture? capture;
     private readonly PendingNumber[] pending = new PendingNumber[64];
@@ -66,17 +69,20 @@ public sealed class Plugin : IDalamudPlugin
         crashMark = new CrashMark(Path.Combine(pluginInterface.GetPluginConfigDirectory(), "native-in-use"));
         LeaveGameUiAfterCrash();
 
-        var fontPath = Path.Combine(pluginInterface.AssemblyLocation.DirectoryName!, "Assets", "ZenDots-Regular.ttf");
-        renderer = new NumberRenderer(textures, new GameScene(gameGui), log, fontPath, settings.ToLook());
+        var fontFolder = Path.Combine(pluginInterface.AssemblyLocation.DirectoryName!, "Assets");
+        renderer = new NumberRenderer(textures, new GameScene(gameGui), log, fontFolder, settings.ToLook());
         test = new TestDisplay(renderer);
         uiReport = new UiReport(textures, readback, log);
         native = new NativeCanvas(overlay, framework, textures, log, renderer, crashMark, () => clock.Elapsed.TotalMilliseconds);
-        settingsWindow = new SettingsWindow(settings, test, DescribeStatus, DescribeMethod, ApplySettings, SaveSettings);
+        uiFonts = new DalamudFonts(pluginInterface.UiBuilder, Path.Combine(fontFolder, FaceMetrics.FileOf(NumberFace.Angular)));
+        samples = new SampleGlyphs(textures, log, fontFolder);
+        settingsWindow = new SettingsWindow(
+            new SettingsView(settings, renderer, samples, test, uiFonts, DescribeStatus, DescribeMethod, ApplySettings, SaveSettings), uiFonts);
         windows.AddWindow(settingsWindow);
 
         commandRegistered = commands.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = "設定画面を開きます。「/dwave on」と「/dwave off」で置き換えの切り替え、「/dwave test」と「/dwave test all」でテスト表示、「/dwave native」で描き方の切り替え、「/dwave log」で不具合を調べるための記録の保存ができます。",
+            HelpMessage = "設定画面を開きます。「/dwave on」と「/dwave off」で置き換えの切り替え、「/dwave test」と「/dwave test all」でテスト表示、「/dwave native」で描画方式の切り替え、「/dwave log」で不具合を調べるための記録の保存ができます。",
         });
         pluginInterface.UiBuilder.Draw += OnDraw;
         pluginInterface.UiBuilder.Draw += windows.Draw;
@@ -116,6 +122,8 @@ public sealed class Plugin : IDalamudPlugin
         if (commandRegistered)
             commands.RemoveHandler(CommandName);
 
+        uiFonts.Dispose();
+        samples.Dispose();
         renderer.Dispose();
         log.Information("DamageWave unloaded");
     }
@@ -213,7 +221,7 @@ public sealed class Plugin : IDalamudPlugin
         native.Select(settings.Method == DrawMethod.GameUi);
     }
 
-    /// <summary>ゲームのUIとして描いている間にゲームが落ちていたら、今までの方式に戻しておく。</summary>
+    /// <summary>ゲームのUIとして描いている間にゲームが落ちていたら、画面に重ねて描く方式に変えておく。</summary>
     private void LeaveGameUiAfterCrash()
     {
         try
@@ -230,7 +238,7 @@ public sealed class Plugin : IDalamudPlugin
         if (settings.Method != DrawMethod.GameUi) return;
         settings.Method = DrawMethod.OverScreen;
         SaveSettings();
-        notice = "前回、「ゲームのUIとして描く」を使っている間にゲームが正常に終わらなかったため、今までの描き方に戻しました。設定画面でもう一度選べます。";
+        notice = "前回、「ゲームのUIとして描く」を使っている間にゲームが正常に終わらなかったため、「画面に重ねて描く」に変更しました。設定画面の「描画方式」で、もう一度選べます。";
         log.Warning("The game did not close normally while drawing through its UI; using the usual method");
     }
 
@@ -244,7 +252,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenSettings() => settingsWindow.IsOpen = true;
 
-    /// <summary>今どちらの表示になっているか。</summary>
+    /// <summary>今どちらの表示になっているか。問題がないときは、設定画面の隅に出す短い2行。</summary>
     private (string Text, bool IsProblem) DescribeStatus()
     {
         if (capture is null)
@@ -254,15 +262,15 @@ public sealed class Plugin : IDalamudPlugin
         if (!renderer.Ready && renderer.Failure is { } reason)
             return ($"文字の画像を準備できないため、標準の表示のままです: {reason}", true);
         if (!renderer.Ready)
-            return ("文字の画像を準備しています。", false);
-        return (capture.Replacing ? $"バージョン {version}。置き換え中です。" : $"バージョン {version}。今は標準の表示です。", false);
+            return ("文字の画像を準備中", false);
+        return (capture.Replacing ? $"バージョン {version}\n置き換え中" : $"バージョン {version}\n標準の表示", false);
     }
 
     /// <summary>「ゲームのUIとして描く」の状態。</summary>
     private (string Text, bool IsProblem) DescribeMethod()
     {
         if (settings.Method != DrawMethod.GameUi) return (string.Empty, false);
-        if (native.Failure is { } reason) return ($"エラーが起きたため、今までの方式で描いています。選び直すと、もう一度試します: {reason}", true);
+        if (native.Failure is { } reason) return ($"エラーが起きたため、画面に重ねて描いています。選び直すと、もう一度試します: {reason}", true);
         return (native.Ready ? "この方式で描いています。" : "準備しています。ログインすると始まります。それまでは標準の表示です。", false);
     }
 
@@ -287,6 +295,7 @@ public sealed class Plugin : IDalamudPlugin
                 SaveRecords();
                 break;
             case "test":
+                test.Kind = NumberKind.Normal;
                 ToggleTest(TestMode.Single);
                 break;
             case "test all":
@@ -296,7 +305,7 @@ public sealed class Plugin : IDalamudPlugin
                 settings.Method = settings.Method == DrawMethod.GameUi ? DrawMethod.OverScreen : DrawMethod.GameUi;
                 ApplySettings();
                 SaveSettings();
-                Print(settings.Method == DrawMethod.GameUi ? "数字を、ゲームのUIとして描きます(試験中)。もう一度「/dwave native」で元に戻ります。" : "数字を、今までどおり画面に重ねて描きます。");
+                Print(settings.Method == DrawMethod.GameUi ? "数字を、ゲームのUIとして描きます。もう一度「/dwave native」で、画面に重ねて描きます。" : "数字を、画面に重ねて描きます。もう一度「/dwave native」で、ゲームのUIとして描きます。");
                 break;
             default:
                 Print($"「{CommandName}」だけで設定画面を開きます。そのあとに付けられるのは、on、off、test、test all、native、log です。");
