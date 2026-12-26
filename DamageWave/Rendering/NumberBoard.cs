@@ -33,6 +33,13 @@ internal sealed class NumberBoard
     /// <summary>体の位置の数字を、1列に並べる高さの限度。超えたら左右の列を使う。</summary>
     private const float MaxColumn = 1.9f;
 
+    /// <summary>継続ダメージの合計を、ほかの数字の段のすぐ下に置くときの隙間と、文字の高さ(その文字の大きさに対する比)。</summary>
+    private const float TotalGap = 0.2f;
+    private const float TextHeight = 0.72f;
+
+    /// <summary>これより短い間に続けて届いた継続ダメージは、1回の動きにまとめる。</summary>
+    private const double SameTickMs = 60;
+
     /// <summary>対象が画面に見えているかを調べるときの、頭から足元までの分割数。</summary>
     private const int BodySamples = 12;
 
@@ -112,6 +119,57 @@ internal sealed class NumberBoard
         return true;
     }
 
+    /// <summary>
+    /// 継続ダメージの合計を出す。同じ敵の合計がもう出ていれば、場所はそのままで、新しい合計に替えて動かし直す。
+    /// number の CountFrom は、足す前の合計。0 なら、数え直しの始まり。
+    /// </summary>
+    public void Renew(LiveNumber number, in KindMotions motions)
+    {
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            ref var old = ref numbers[i];
+            if (!old.Active || !old.IsTotal || old.InWorld != number.InWorld || old.Target != number.Target) continue;
+            if (number.CountFrom == 0)
+            {
+                old.Active = false;
+                break;
+            }
+
+            // 0 のダメージでは動かさず、残しておく時間だけを延ばす。
+            if (number.Value == old.Value)
+            {
+                old.KeepUntilMs = number.KeepUntilMs;
+                return;
+            }
+
+            var age = number.StartMs - old.StartMs;
+            if (age < SameTickMs)
+            {
+                (number.StartMs, number.Continued, number.CountFrom) = (old.StartMs, old.Continued, old.CountFrom);
+            }
+            else
+            {
+                number.Continued = true;
+                var counting = old.MotionIn(motions) == MotionStyle.Count && age < Motion.CountToMs;
+                number.CountFrom = counting ? Motion.Count((float)age, old.Value, old.CountFrom).Value : old.Value;
+            }
+
+            if (number.InWorld) (number.Position, number.Visible) = (old.Position, old.Visible);
+            (number.Anchor, number.Offset, number.Placed) = (old.Anchor, old.Offset, old.Placed);
+            Put(i, number);
+            return;
+        }
+
+        // 画面に出ていなければ、普通に現れる動きで出す。最初の分は、値の15分の1から数える。
+        Add(number);
+    }
+
+    /// <summary>残してある合計を、次のフレームから消し始める。</summary>
+    public void ReleaseTotals()
+    {
+        foreach (ref var number in numbers.AsSpan()) number.KeepUntilMs = 0;
+    }
+
     /// <summary>数字を置く。画面の火花が多くなりすぎるときは、新しい数字の火花だけを減らす。</summary>
     private void Put(int slot, in LiveNumber number)
     {
@@ -127,12 +185,12 @@ internal sealed class NumberBoard
         if (total > Spark.MaxTotal) numbers[slot].Sparks = Math.Min(number.Sparks, Spark.FewCount);
     }
 
-    /// <summary>省く順。他人の攻撃、味方の被ダメージ、継続ダメージ、残りの順で、同じなら古いものから。</summary>
+    /// <summary>省く順。他人の攻撃、味方の被ダメージ、継続ダメージとMP回復、残りの順で、同じなら古いものから。</summary>
     private static int Importance(NumberKind kind) => kind switch
     {
         NumberKind.Other => 0,
         NumberKind.Ally => 1,
-        NumberKind.DamageOverTime => 2,
+        NumberKind.DamageOverTime or NumberKind.MpHeal => 2,
         _ => 3,
     };
 
@@ -142,13 +200,16 @@ internal sealed class NumberBoard
         return difference < 0 || (difference == 0 && a.StartMs < b.StartMs);
     }
 
-    /// <summary>時間切れの数字を消し、残りの位置を今のカメラと対象に合わせる。毎フレーム1回呼ぶ。</summary>
-    public void Update(IScene scene, double nowMs, Vector2 screenTopLeft, Vector2 screenSize, in GlyphSizes sizes)
+    /// <summary>時間切れの数字を消し、残りの位置を今のカメラと対象に合わせる。motions は、時間切れを決める種類ごとの動き。realMs は、再生速度を掛けない実時間。毎フレーム1回呼ぶ。</summary>
+    public void Update(IScene scene, double nowMs, Vector2 screenTopLeft, Vector2 screenSize, in GlyphSizes sizes, in KindMotions motions = default, double realMs = 0)
     {
         foreach (ref var number in numbers.AsSpan())
         {
             if (!number.Active) continue;
-            if (nowMs - number.StartMs >= Motion.WaveLifeMs)
+
+            // 残しておく数字は、止まったところで時間を進めない。
+            if (number.KeepUntilMs > realMs) number.StartMs = Math.Max(number.StartMs, nowMs - Motion.KeepAtMs(number.MotionIn(motions)));
+            if (nowMs - number.StartMs >= number.LifeMs(motions))
             {
                 number.Active = false;
                 continue;
@@ -162,7 +223,9 @@ internal sealed class NumberBoard
             }
             else
             {
+                // いなくなった対象の合計は、もう増えない。
                 lost++;
+                number.KeepUntilMs = 0;
             }
 
             number.Visible = TryFindAnchor(scene, number, screenTopLeft, screenSize, sizes, out var raw);
@@ -244,8 +307,8 @@ internal sealed class NumberBoard
     private void Place(ref LiveNumber number, float screenTop, float screenBottom, in GlyphSizes sizes)
     {
         var origin = Origin(number, sizes.Base);
-        var place = NumberStyle.Of(number.Kind).AtBody
-            ? PlaceAtBody(number, origin, sizes)
+        var place = number.IsTotal ? PlaceTotal(number, origin, sizes)
+            : NumberStyle.Of(number.Kind).AtBody ? PlaceAtBody(number, origin, sizes)
             : PlaceAtHead(number, origin, screenTop, screenBottom, sizes);
         number.Offset = ScreenAnchor.Round(place - origin);
         number.Placed = true;
@@ -270,6 +333,13 @@ internal sealed class NumberBoard
         // どちらも詰まっていれば、画面に収まるほう、両方収まるなら対象に近いほうにする。
         if (upFits != downFits) return upFits ? up : down;
         return upShift <= downShift ? up : down;
+    }
+
+    /// <summary>出続ける合計でほかの数字の場所をふさがないよう、頭と、ほかの数字の段との間に置く。</summary>
+    private Vector2 PlaceTotal(in LiveNumber number, Vector2 origin, in GlyphSizes sizes)
+    {
+        var text = NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind) * sizes.GrowthOf(number.Kind);
+        return Stack(number, origin + new Vector2(0f, MathF.Ceiling((TotalGap * sizes.Base) + (TextHeight * text))), +1, sizes);
     }
 
     /// <summary>体の位置から下に並べる。1列が埋まったら、左、右の列を使う。</summary>
@@ -308,6 +378,9 @@ internal sealed class NumberBoard
             {
                 if (!other.Active || !other.InWorld || !other.Visible || !other.Placed) continue;
 
+                // 合計は専用の場所に置くので、合計どうしだけを比べる。
+                if (other.IsTotal != number.IsTotal) continue;
+
                 // 控えめな数字は後ろに描くので、頭上の数字の置き場所には影響させない。
                 if (!atBody && NumberStyle.Of(other.Kind).AtBody) continue;
 
@@ -328,11 +401,11 @@ internal sealed class NumberBoard
     }
 
     private static float WidthPx(in LiveNumber number, in GlyphSizes sizes)
-        => number.WidthRatio * NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind);
+        => number.WidthRatio * NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind) * sizes.GrowthOf(number.Kind);
 
     /// <summary>1段の高さ。</summary>
     private static float RowPx(in LiveNumber number, in GlyphSizes sizes)
-        => MathF.Ceiling(NumberStyle.Of(number.Kind).RowRatio * sizes.Base * sizes.ScaleOf(number.Kind));
+        => MathF.Ceiling(NumberStyle.Of(number.Kind).RowRatio * sizes.Base * sizes.ScaleOf(number.Kind) * sizes.GrowthOf(number.Kind));
 
     /// <summary>位置を決めた時点と画面に出る時点の、カメラの動きによるずれ(ピクセル)の記録。</summary>
     private struct Drift

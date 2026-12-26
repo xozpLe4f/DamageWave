@@ -16,10 +16,13 @@ internal enum NumberKind : byte
     Heal,
     Taken,
 
-    /// <summary>自分の継続ダメージ。色と動きは通常ダメージと同じで、文字だけ小さい。</summary>
+    /// <summary>自分の継続ダメージ。色を選ばなければ通常ダメージと同じ色で、文字は小さい。</summary>
     DamageOverTime,
     Other,
     Ally,
+
+    /// <summary>MP回復。色と大きさはHPの回復と同じで、数字のあとに小さな「MP」が付く。</summary>
+    MpHeal,
 }
 
 /// <summary>0xRRGGBB の色。</summary>
@@ -78,10 +81,10 @@ internal sealed record NumberStyle
 
     public float MaxAlpha { get; init; } = 1f;
 
-    /// <summary>bounce は跳ねる高さの倍率。</summary>
-    public GlyphPose Pose(float ageMs, int index, float bounce = 1f)
+    /// <summary>bounce は跳ねる高さの倍率。shown は <see cref="Motion.Wave"/> と同じ。</summary>
+    public GlyphPose Pose(float ageMs, int index, float bounce = 1f, bool shown = false)
     {
-        var pose = Motion.Wave(ageMs, index, Peak * bounce);
+        var pose = Motion.Wave(ageMs, index, Peak * bounce, shown);
         return pose with { Alpha = pose.Alpha * MaxAlpha };
     }
 
@@ -101,7 +104,7 @@ internal sealed record NumberStyle
 
     private static readonly NumberStyle[] All =
     [
-        Blue(1.00f) with { Strong = Rgb.From(0x55D6FF), Bright = Rgb.From(0xF0FDFF), Streak = Rgb.From(0xB4EEFF) },
+        Blue(1.00f),
         Golden(),
         Golden(),
         Golden(),
@@ -110,13 +113,14 @@ internal sealed record NumberStyle
         Blue(0.48f),
         Plain(0.38f, 0xD1D1D1, 0.60f) with { AtBody = true },
         Plain(0.38f, 0xFF7561, 0.60f) with { AtBody = true },
+        Glowing(0.66f, 0.70f, 0xD6FFB8, 0x86EE7A, 0x2FBF5B, 0x0F9A45),
     ];
 
     public static int Count => All.Length;
 
     public static NumberStyle Of(NumberKind kind) => All[(int)kind];
 
-    private static NumberStyle Blue(float size) => Glowing(size, 0.70f, 0x8DF6FF, 0x55D6FF, 0x3A9BFF, 0x1487FF) with { OnEnemy = true };
+    private static NumberStyle Blue(float size) => Glowing(size, 0.70f, 0x8DF6FF, 0x55D6FF, 0x3A9BFF, 0x1487FF) with { OnEnemy = true, Strong = Rgb.From(0x55D6FF), Bright = Rgb.From(0xF0FDFF), Streak = Rgb.From(0xB4EEFF) };
 
     private static NumberStyle Golden() => Glowing(1.00f, 1.00f, 0xFFF3B0, 0xFFD257, 0xFF9A2E, 0xE8650A) with { OnEnemy = true, Strong = Rgb.From(0xFFB020), Bright = Rgb.From(0xFFF8DC), Streak = Rgb.From(0xFFE08A) };
 

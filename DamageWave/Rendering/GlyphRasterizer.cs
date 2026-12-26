@@ -55,12 +55,18 @@ internal enum GlyphLayer : byte
 
     /// <summary>カウントアップの値が揃った瞬間に、本体の前で文字そのものが輝く光。</summary>
     SettleFlash,
+
+    /// <summary>桁ごとに弾む動きの、黒い縁まで入れた本体。揺れが終わってから使う。</summary>
+    PopBody,
+
+    /// <summary>桁ごとに弾む動きで、大きさが変わっている間の PopBody。</summary>
+    PopLarge,
 }
 
 /// <summary>全種類の文字を1枚に並べた画像。Pixels は R, G, B, A の順で、アルファは乗算しない。</summary>
 internal sealed record GlyphSheet(GlyphSizes Sizes, KindMotions Motions, NumberFace Face, int Width, int Height, byte[] Pixels, Sprite[] Sprites)
 {
-    public const int LayerCount = 12;
+    public const int LayerCount = 14;
 
     /// <summary>火花の画像。plain は、にじむ光を付けないもの。</summary>
     public static int SparkIndex(NumberKind kind, SparkStyle style, bool plain)
@@ -89,10 +95,11 @@ internal sealed record GlyphSheet(GlyphSizes Sizes, KindMotions Motions, NumberF
 /// </summary>
 internal static class GlyphRasterizer
 {
-    /// <summary>0〜9、「!」、カンマ。</summary>
-    public const int GlyphCount = 12;
+    /// <summary>0〜9、「!」、カンマ、小さな「MP」。</summary>
+    public const int GlyphCount = 13;
     public const int BangGlyph = 10;
     public const int CommaGlyph = 11;
+    public const int MpGlyph = 12;
 
     /// <summary>文字ではない、横に走る光の線。</summary>
     public const int StreakSlot = GlyphCount;
@@ -108,7 +115,6 @@ internal static class GlyphRasterizer
     private const int SheetWidth = 1024;
     private const int MaxSheetHeight = 6000;
 
-    private const float BoldRatio = 0.035f;
     private const float OutlinePx = 2f;
 
     // CSSやCanvasの「ぼかしの大きさ」は標準偏差の2倍にあたる。
@@ -135,6 +141,11 @@ internal static class GlyphRasterizer
     private const float ShineLine = 0.16f;
     private const float ShineSigma = 0.088f;
 
+    // 桁ごとに弾む動きの黒い縁。線の半分が、字形の外側に出る。太らせる線が PopEdgeBold の書体での幅。
+    private const float PopEdgeLine = 0.165f;
+    private const float PopEdgeBold = 0.035f;
+    private const float PopDetail = 2f;
+
     private const float StopTop = 0.63f;
     private const float StopMiddle = 0.27f;
     private const float StopBottom = -0.03f;
@@ -147,29 +158,32 @@ internal static class GlyphRasterizer
     {
         GlyphLayer.SlamGlow or GlyphLayer.SlamBody or GlyphLayer.SlamFlash or GlyphLayer.SlamEcho => Motion.SlamStartScale,
         GlyphLayer.SlamStrong => px >= 48f ? 0.5f : 1f,
+        GlyphLayer.PopLarge => PopDetail,
         _ => 1f,
     };
 
     /// <summary>fontPath は face の書体のファイル。motions は種類ごとの動きで、その動きに使う画像だけを作る。</summary>
     public static GlyphSheet Build(string fontPath, GlyphSizes sizes, Palette palette = default, KindMotions motions = default, NumberFace face = default)
     {
+        // 並べる側も同じ大きさを使うよう、書体を覚えさせておく。
+        sizes = sizes with { Face = face };
         using var fonts = new PrivateFontCollection();
         fonts.AddFontFile(fontPath);
         var family = fonts.Families[0];
 
         // 輪郭は書体から順に取り出し、塗りとぼかしだけを文字ごとに手分けする。
         // ゲームの動きに響かないよう、使うコアは半分までにする。
-        var outlines = new GraphicsPath[GlyphCount];
+        var letters = new Letter[GlyphCount];
         var painted = new List<(int Index, Layer Layer)>[GlyphCount];
         try
         {
-            for (var glyph = 0; glyph < GlyphCount; glyph++) outlines[glyph] = LoadOutline(family, glyph, face);
+            for (var glyph = 0; glyph < GlyphCount; glyph++) letters[glyph] = LoadLetter(family, glyph, face);
             var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 6) };
-            Parallel.For(0, GlyphCount, options, glyph => painted[glyph] = PaintGlyph(outlines[glyph], glyph, sizes, palette, motions));
+            Parallel.For(0, GlyphCount, options, glyph => painted[glyph] = PaintGlyph(letters[glyph], glyph, sizes, palette, motions));
         }
         finally
         {
-            foreach (var outline in outlines) outline?.Dispose();
+            foreach (var letter in letters) letter?.Path.Dispose();
         }
 
         var all = painted.SelectMany(images => images).ToList();
@@ -191,76 +205,114 @@ internal static class GlyphRasterizer
     }
 
     /// <summary>1文字分の、全種類の画像。</summary>
-    private static List<(int Index, Layer Layer)> PaintGlyph(GraphicsPath outline, int glyph, GlyphSizes sizes, Palette palette, KindMotions motions)
+    private static List<(int Index, Layer Layer)> PaintGlyph(Letter plain, int glyph, GlyphSizes sizes, Palette palette, KindMotions motions)
     {
         var images = new List<(int Index, Layer Layer)>();
         for (var kind = 0; kind < NumberStyle.Count; kind++)
         {
+            if (glyph == MpGlyph && kind != (int)NumberKind.MpHeal) continue;
             var style = palette.StyleOf((NumberKind)kind);
             var px = sizes.PxOf((NumberKind)kind);
+            using var moved = AlignToGrid(plain, px);
+            var letter = moved is null ? plain : plain with { Path = moved };
             if (style.Glow is { } glowColor)
             {
-                var mask = Rasterize(outline, px, BoldRatio * px, px * GlowWideSigma * 3f);
+                var mask = Rasterize(letter, px, letter.Bold * px, px * GlowWideSigma * 3f);
                 Add(GlyphLayer.Body, PaintGradient(mask, style, px));
                 Add(GlyphLayer.Glow, PaintGlow(mask, glowColor, px));
             }
             else
             {
-                Add(GlyphLayer.Body, PaintOutlined(Rasterize(outline, px, OutlinePx, 0f), style));
+                Add(GlyphLayer.Body, PaintOutlined(Rasterize(letter, px, OutlinePx, 0f), style));
             }
 
             if (style.Strong is not { } strong) continue;
-            var wide = Rasterize(outline, px, LandingGlowLine * px, px * LandingGlowSigma * 3f);
+            var wide = Rasterize(letter, px, LandingGlowLine * px, px * LandingGlowSigma * 3f);
             Add(GlyphLayer.LandingGlow, PaintSolid(wide, strong, px * LandingGlowSigma));
-            Add(GlyphLayer.LandingFlash, PaintSolid(Rasterize(outline, px, LandingFlashLine * px, 0f), style.Bright, 0f));
+            Add(GlyphLayer.LandingFlash, PaintSolid(Rasterize(letter, px, LandingFlashLine * px, 0f), style.Bright, 0f));
 
             var motion = motions.Of((NumberKind)kind);
             if (motion == MotionStyle.Count)
             {
-                var spread = Rasterize(outline, px, SettleGlowLine * px, px * SettleGlowSigma * 3f);
+                var spread = Rasterize(letter, px, SettleGlowLine * px, px * SettleGlowSigma * 3f);
                 Add(GlyphLayer.SettleGlow, PaintSolid(spread, strong, px * SettleGlowSigma));
-                Add(GlyphLayer.SettleFlash, PaintSolid(Rasterize(outline, px, SettleFlashLine * px, 0f), style.Bright, 0f));
+                Add(GlyphLayer.SettleFlash, PaintSolid(Rasterize(letter, px, SettleFlashLine * px, 0f), style.Bright, 0f));
+            }
+
+            if (motion == MotionStyle.Pop)
+            {
+                Add(GlyphLayer.PopBody, PaintEdged(letter, style, px));
+                Add(GlyphLayer.PopLarge, PaintEdged(letter, style, px * DetailOf(GlyphLayer.PopLarge, px)));
             }
 
             if (motion != MotionStyle.Slam || style.Glow is not { } around) continue;
             var large = px * DetailOf(GlyphLayer.SlamBody, px);
-            var largeMask = Rasterize(outline, large, BoldRatio * large, large * GlowWideSigma * 3f);
+            var largeMask = Rasterize(letter, large, letter.Bold * large, large * GlowWideSigma * 3f);
             Add(GlyphLayer.SlamBody, PaintGradient(largeMask, style, large));
             Add(GlyphLayer.SlamGlow, PaintGlow(largeMask, around, large));
-            Add(GlyphLayer.SlamFlash, PaintSolid(Rasterize(outline, large, SlamFlashLine * large, 0f), style.Bright, 0f));
-            Add(GlyphLayer.SlamStrong, PaintStrong(outline, style, px * DetailOf(GlyphLayer.SlamStrong, px)));
-            Add(GlyphLayer.SlamEcho, PaintLine(Rasterize(outline, large, EchoLine * large, 0f), style.Middle));
-            Add(GlyphLayer.ShineGlow, PaintSolid(Rasterize(outline, px, ShineLine * px, px * ShineSigma * 3f), strong, px * ShineSigma));
+            Add(GlyphLayer.SlamFlash, PaintSolid(Rasterize(letter, large, SlamFlashLine * large, 0f), style.Bright, 0f));
+            Add(GlyphLayer.SlamStrong, PaintStrong(letter, style, px * DetailOf(GlyphLayer.SlamStrong, px)));
+            Add(GlyphLayer.SlamEcho, PaintLine(Rasterize(letter, large, EchoLine * large, 0f), style.Middle));
+            Add(GlyphLayer.ShineGlow, PaintSolid(Rasterize(letter, px, ShineLine * px, px * ShineSigma * 3f), strong, px * ShineSigma));
 
             void Add(GlyphLayer layer, Layer image) => images.Add((GlyphSheet.IndexOf((NumberKind)kind, glyph, layer), image));
         }
 
         return images;
     }
+
     // ------------------------------------------------------------------
     // 輪郭
     // ------------------------------------------------------------------
 
-    /// <summary>ベースラインが y=0、字形の左右中央が x=0 になる輪郭(1em = 1000)。</summary>
-    private static GraphicsPath LoadOutline(FontFamily family, int glyph, NumberFace face)
+    /// <summary>1文字の輪郭と、その書体での線の引き方。Bold は太らせる線の幅で、文字サイズに対する比。</summary>
+    private sealed record Letter(GraphicsPath Path, float Bold, LineJoin Join, FaceMetrics Metrics);
+
+    private static Letter LoadLetter(FontFamily family, int glyph, NumberFace face)
     {
-        // Zen Dots の「0」は「O」から作る。丸文字の「0」は、そのまま使える。
+        var metrics = FaceMetrics.Of(face);
+        return new Letter(LoadOutline(family, glyph, face, metrics), metrics.Bold, metrics.SquareCorners ? LineJoin.Miter : LineJoin.Round, metrics);
+    }
+
+    /// <summary>
+    /// マス目のある書体で、字形の左端が整数ピクセルになるようにずらした輪郭。ずらさなくてよければ null。
+    /// 1マスが奇数ピクセルのとき、中央でそろえた字形は、左端が半ピクセルずれている。
+    /// </summary>
+    private static GraphicsPath? AlignToGrid(Letter letter, float px)
+    {
+        if (!letter.Metrics.OnGrid(px)) return null;
+        var left = letter.Path.GetBounds().Left * px / Em;
+        using var shift = new Matrix();
+        shift.Translate((MathF.Floor(left + 0.5f + 0.001f) - left) * Em / px, 0f);
+        var path = (GraphicsPath)letter.Path.Clone();
+        path.Transform(shift);
+        return path;
+    }
+
+    /// <summary>ベースラインが y=0、文字枠の中央が x=0 になる輪郭(文字サイズ = 1000)。</summary>
+    private static GraphicsPath LoadOutline(FontFamily family, int glyph, NumberFace face, FaceMetrics metrics)
+    {
+        // Zen Dots の「0」は「O」から作る。ほかの書体の「0」は、そのまま使える。
         var angular = face == NumberFace.Angular;
-        if (glyph == CommaGlyph && !angular) return RoundComma();
+        if (glyph == CommaGlyph && face == NumberFace.Round) return RoundComma();
+        if (glyph == MpGlyph && face == NumberFace.Round) return RoundMp();
 
         var text = glyph switch
         {
             BangGlyph => "!",
             CommaGlyph => ",",
+            MpGlyph => "MP",
             0 when angular => "O",
             _ => ((char)('0' + glyph)).ToString(),
         };
 
         var path = new GraphicsPath(FillMode.Winding);
-        path.AddString(text, family, (int)FontStyle.Regular, Em, PointF.Empty, StringFormat.GenericTypographic);
+        var shrink = glyph == MpGlyph ? FaceMetrics.MpZoom : 1f;
+        var em = Em * metrics.Zoom * shrink;
+        path.AddString(text, family, (int)FontStyle.Regular, em, PointF.Empty, StringFormat.GenericTypographic);
         using (var toBaseline = new Matrix())
         {
-            toBaseline.Translate(0f, -Em * family.GetCellAscent(FontStyle.Regular) / family.GetEmHeight(FontStyle.Regular));
+            toBaseline.Translate(0f, (metrics.Drop * shrink * Em) - (em * family.GetCellAscent(FontStyle.Regular) / family.GetEmHeight(FontStyle.Regular)));
             path.Transform(toBaseline);
         }
 
@@ -273,8 +325,9 @@ internal static class GlyphRasterizer
         }
 
         var bounds = path.GetBounds();
+        var middle = metrics.DigitMiddles is { } middles && glyph < middles.Length ? middles[glyph] * metrics.Zoom : (bounds.Left + bounds.Right) / 2f;
         using var toCenter = new Matrix();
-        toCenter.Translate(-(bounds.Left + bounds.Right) / 2f, 0f);
+        toCenter.Translate(-middle, 0f);
         path.Transform(toCenter);
         return path;
     }
@@ -295,6 +348,26 @@ internal static class GlyphRasterizer
         });
         path.CloseFigure();
         path.Flatten(null, 0.5f);
+        return path;
+    }
+
+    /// <summary>丸文字の書体には英字がないので、小さな「MP」は、端の丸い太い線で描く。</summary>
+    private static GraphicsPath RoundMp()
+    {
+        var path = new GraphicsPath(FillMode.Winding);
+        path.AddLines(new PointF[] { new(0f, -59f), new(0f, -381f), new(145f, -190f), new(290f, -381f), new(290f, -59f) });
+        path.StartFigure();
+        path.AddLine(463f, -59f, 463f, -381f);
+        path.AddLine(463f, -381f, 563f, -381f);
+        path.AddArc(475f, -381f, 176f, 176f, -90f, 180f);
+        path.AddLine(563f, -205f, 463f, -205f);
+        using (var pen = new Pen(Color.White, 118f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+            path.Widen(pen, null, 0.5f);
+
+        var bounds = path.GetBounds();
+        using var toCenter = new Matrix();
+        toCenter.Translate(-(bounds.Left + bounds.Right) / 2f, 0f);
+        path.Transform(toCenter);
         return path;
     }
 
@@ -356,11 +429,12 @@ internal static class GlyphRasterizer
     /// <summary>Left と Top は、文字枠の中央とベースラインの交点から見た左上の位置。</summary>
     private sealed record Mask(int Left, int Top, int Width, int Height, float[] Fill, float[] Line);
 
-    private static Mask Rasterize(GraphicsPath outline, float px, float lineWidth, float margin)
-        => RasterizePadded(outline, px, lineWidth, margin + (lineWidth / 2f) + 1f);
+    private static Mask Rasterize(Letter letter, float px, float lineWidth, float margin)
+        => RasterizePadded(letter, px, lineWidth, margin + (lineWidth / 2f) + 1f);
 
-    private static Mask RasterizePadded(GraphicsPath outline, float px, float lineWidth, float pad)
+    private static Mask RasterizePadded(Letter letter, float px, float lineWidth, float pad)
     {
+        var outline = letter.Path;
         var scale = px / Em;
         var bounds = outline.GetBounds();
         var left = (int)MathF.Floor((bounds.Left * scale) - pad);
@@ -369,9 +443,11 @@ internal static class GlyphRasterizer
         var height = (int)MathF.Ceiling((bounds.Bottom * scale) + pad) - top;
 
         var fill = Cover(g => g.FillPath(Brushes.White, outline));
-        var line = Cover(g =>
+
+        // 幅が0のペンでも約1ピクセルの線が引かれるので、線のない書体では引く処理ごと省く。
+        var line = lineWidth <= 0f ? new float[fill.Length] : Cover(g =>
         {
-            using var pen = new Pen(Color.White, lineWidth / scale) { LineJoin = LineJoin.Round };
+            using var pen = new Pen(Color.White, lineWidth / scale) { LineJoin = letter.Join };
             g.DrawPath(pen, outline);
         });
         return new Mask(left, top, width, height, fill, line);
@@ -423,14 +499,43 @@ internal static class GlyphRasterizer
         var pixels = new byte[mask.Width * mask.Height * 4];
         for (var y = 0; y < mask.Height; y++)
         {
-            var height = -(mask.Top + y + 0.5f) / px;
-            var color = height >= StopMiddle
-                ? Rgb.Lerp(style.Middle, style.Top, Math.Clamp((height - StopMiddle) / (StopTop - StopMiddle), 0f, 1f))
-                : Rgb.Lerp(style.Bottom, style.Middle, Math.Clamp((height - StopBottom) / (StopMiddle - StopBottom), 0f, 1f));
+            var color = ColorAt(style, -(mask.Top + y + 0.5f) / px);
             for (var x = 0; x < mask.Width; x++)
             {
                 var i = (y * mask.Width) + x;
                 Put(pixels, i, color, Over(mask.Fill[i], mask.Line[i]));
+            }
+        }
+
+        return new Layer(mask.Left, mask.Top, mask.Width, mask.Height, pixels);
+    }
+
+    /// <summary>本体の濃淡の、ベースラインからの高さごとの色。</summary>
+    private static Rgb ColorAt(NumberStyle style, float height) => height >= StopMiddle
+        ? Rgb.Lerp(style.Middle, style.Top, Math.Clamp((height - StopMiddle) / (StopTop - StopMiddle), 0f, 1f))
+        : Rgb.Lerp(style.Bottom, style.Middle, Math.Clamp((height - StopBottom) / (StopMiddle - StopBottom), 0f, 1f));
+
+    /// <summary>
+    /// 奥に黒い縁を敷いた本体。1枚にまとめておくと、重なった桁の間に、手前の桁の縁が残る。
+    /// </summary>
+    private static Layer PaintEdged(Letter letter, NumberStyle style, float px)
+    {
+
+        // 太らせない書体では、その分だけ線も細くして、見える縁の太さをそろえる。
+        var width = (PopEdgeLine - (PopEdgeBold - letter.Bold)) * px;
+        var pad = (width / 2f) + 1f;
+        var mask = RasterizePadded(letter, px, letter.Bold * px, pad);
+        var edge = RasterizePadded(letter, px, width, pad).Line;
+        var pixels = new byte[mask.Fill.Length * 4];
+        for (var y = 0; y < mask.Height; y++)
+        {
+            var color = ColorAt(style, -(mask.Top + y + 0.5f) / px);
+            for (var x = 0; x < mask.Width; x++)
+            {
+                var i = (y * mask.Width) + x;
+                var body = Over(mask.Fill[i], mask.Line[i]);
+                var alpha = Over(body, edge[i]);
+                Put(pixels, i, alpha > 0f ? Rgb.Lerp(NumberStyle.Outline, color, body / alpha) : NumberStyle.Outline, alpha);
             }
         }
 
@@ -544,13 +649,13 @@ internal static class GlyphRasterizer
         return (x >= 0f && y <= wide ? strength : 0f, 0.6f * MathF.Pow(along, 1.7f) * Soft(MathF.Sqrt((outside * outside) + (y * y)), 0.082f), 0.1f + (0.9f * along * along));
     }
     /// <summary>叩きつけの強い光。奥から広い光、広い光、近い光の順に重ねた結果を1枚にする。</summary>
-    private static Layer PaintStrong(GraphicsPath outline, NumberStyle style, float px)
+    private static Layer PaintStrong(Letter letter, NumberStyle style, float px)
     {
         // 重ねる画像の大きさをそろえるため、余白は広いほうに合わせる。
         var pad = (((StrongWideSigma * 3f) + (StrongWideLine / 2f)) * px) + 1f;
-        var mask = RasterizePadded(outline, px, StrongWideLine * px, pad);
+        var mask = RasterizePadded(letter, px, StrongWideLine * px, pad);
         var wide = Shape(mask, StrongWideSigma * px);
-        var near = Shape(RasterizePadded(outline, px, StrongNearLine * px, pad), StrongNearSigma * px);
+        var near = Shape(RasterizePadded(letter, px, StrongNearLine * px, pad), StrongNearSigma * px);
 
         var pixels = new byte[wide.Length * 4];
         for (var i = 0; i < wide.Length; i++)

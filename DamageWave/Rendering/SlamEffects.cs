@@ -27,7 +27,7 @@ public enum SparkStyle
 internal readonly record struct SlamEffects(float Echo, float EchoSpread, int Sparks, float SparkReach, SparkStyle SparkStyle, float Shine);
 
 /// <summary>自分の攻撃の種類ごとの、叩きつけに足すエフェクト。ほかの種類には、いつも何も足さない。</summary>
-internal readonly record struct KindEffects(SlamEffects Normal, SlamEffects Direct, SlamEffects Critical, SlamEffects CriticalDirect)
+internal readonly record struct KindEffects(SlamEffects Normal, SlamEffects Direct, SlamEffects Critical, SlamEffects CriticalDirect, SlamEffects DamageOverTime = default)
 {
     public SlamEffects Of(NumberKind kind) => kind switch
     {
@@ -35,6 +35,7 @@ internal readonly record struct KindEffects(SlamEffects Normal, SlamEffects Dire
         NumberKind.Direct => Direct,
         NumberKind.Critical => Critical,
         NumberKind.CriticalDirect => CriticalDirect,
+        NumberKind.DamageOverTime => DamageOverTime,
         _ => default,
     };
 }

@@ -78,6 +78,18 @@ internal struct LiveNumber
     public int Sparks;
     public uint Seed;
 
+    /// <summary>敵ごとの継続ダメージの合計か。同じ敵に次の分が来たら、新しい合計に替わる。</summary>
+    public bool IsTotal;
+
+    /// <summary>もう出ていた合計が増えたものか。</summary>
+    public bool Continued;
+
+    /// <summary>カウントアップを始める値。0 なら、値の15分の1から始める。</summary>
+    public uint CountFrom;
+
+    /// <summary>この時刻(再生速度を掛けない実時間)までは、動き終わっても消さずに止めておく。</summary>
+    public double KeepUntilMs;
+
     /// <summary>左右の中央からずらす長さ。カウントアップの途中で、まだ出していない「!」の場所を空けるのに使う。</summary>
     private float shift;
     private GlyphRow glyphs;
@@ -85,6 +97,9 @@ internal struct LiveNumber
     private int commas;
     private int bangs;
     private bool separated;
+
+    /// <summary>あとに小さな「MP」が付くか。</summary>
+    private bool marked;
 
     public uint Value { get; private set; }
 
@@ -96,7 +111,7 @@ internal struct LiveNumber
         get
         {
             var advance = FaceMetrics.Of(Face);
-            return (digits * advance.Digit) + ((Length - digits - commas) * advance.Bang) + (commas * advance.Comma);
+            return (digits * advance.Digit) + (bangs * advance.Bang) + (commas * advance.Comma) + (marked ? advance.Mp : 0f);
         }
     }
 
@@ -121,6 +136,14 @@ internal struct LiveNumber
             return new ScreenRect(middle - (reach * px), middle + (reach * px));
         }
 
+        if (motion == MotionStyle.Pop)
+        {
+            // 左へずれて、いちばん大きく出た文字と、その光の画像が余白ごと入る大きさ。
+            var middle = Position - new Vector2(0f, Middle * px);
+            var reach = new Vector2((WidthRatio / 2f) + 2.4f, 1.7f) * px;
+            return new ScreenRect(middle - reach, middle + reach);
+        }
+
         var half = (WidthRatio / 2f) + 0.5f;
         return new ScreenRect(
             Position - (new Vector2(half, 1.3f + (motion == MotionStyle.Count ? Motion.CountRise : NumberStyle.Of(Kind).Peak * bounce)) * px),
@@ -141,9 +164,11 @@ internal struct LiveNumber
         var at = digits + number.commas;
         bangs = Math.Clamp(bangs, 0, 2);
         number.bangs = bangs;
-        number.Length = at + bangs;
+        number.marked = kind == NumberKind.MpHeal;
+        number.Length = at + bangs + (number.marked ? 1 : 0);
         for (var i = 0; i < bangs; i++)
             number.glyphs[at + i] = GlyphRasterizer.BangGlyph;
+        if (number.marked) number.glyphs[at + bangs] = GlyphRasterizer.MpGlyph;
 
         for (var i = 0; i < digits; i++)
         {
@@ -160,11 +185,17 @@ internal struct LiveNumber
         => Create(kind, value, bangs, separated, default, startMs) with { Visible = false, InWorld = true, Target = target, Feet = feet, Head = head };
 
     /// <summary>その画像での、この数字の動き。0 は数え上げられないので、カウントアップの代わりに波打たせる。</summary>
-    public readonly MotionStyle MotionOn(GlyphSheet sheet)
+    public readonly MotionStyle MotionOn(GlyphSheet sheet) => MotionIn(sheet.Motions);
+
+    /// <summary>種類ごとの動きが motions のときの、この数字の動き。</summary>
+    public readonly MotionStyle MotionIn(in KindMotions motions)
     {
-        var motion = sheet.Motions.Of(Kind);
+        var motion = motions.Of(Kind);
         return motion == MotionStyle.Count && Value == 0 ? MotionStyle.Wave : motion;
     }
+
+    /// <summary>出してから、すべての文字が消えるまでの時間。桁ごとに弾む動きだけは、文字の数で変わる。</summary>
+    public readonly float LifeMs(in KindMotions motions) => motions.Of(Kind) == MotionStyle.Pop ? Motion.PopLifeMs(digits + bangs) : Motion.WaveLifeMs;
 
     /// <summary>カウントアップの、その時点の値を並べた数字。「!」は値が揃ってから出すが、そのとき横へずれないよう、はじめから場所を空けておく。</summary>
     public readonly LiveNumber Counting(in CountPose pose)
@@ -177,7 +208,7 @@ internal struct LiveNumber
     public readonly bool TryPlace(GlyphSheet sheet, int index, GlyphLayer layer, float ageMs, out Sprite sprite, out Vector2 topLeft, out float alpha, float bounce = 1f)
     {
         var (center, turn) = Slot(index);
-        var pose = NumberStyle.Of(Kind).Pose(ageMs, turn, bounce);
+        var pose = NumberStyle.Of(Kind).Pose(ageMs, turn, bounce, Continued);
         sprite = sheet.Get(Kind, glyphs[index], layer);
         alpha = layer is GlyphLayer.LandingGlow or GlyphLayer.LandingFlash ? pose.Alpha * Motion.LandingLight(ageMs, turn) : pose.Alpha;
         topLeft = default;
@@ -202,6 +233,47 @@ internal struct LiveNumber
         var spot = new Vector2(MathF.Round((Slot(index).Center + shift) * px), -pose.Height * px);
         place = new Placement(Position + spot + sprite.Offset, Vector2.One, alpha);
         return true;
+    }
+
+    /// <summary>桁ごとに弾む数字の、index 番目の文字を描く場所。glow なら光、そうでなければ縁つきの本体。描くものがなければ false。</summary>
+    public readonly bool TryPlacePop(GlyphSheet sheet, int index, bool glow, float ageMs, out GlyphLayer layer, out Sprite sprite, out Placement place)
+    {
+        place = default;
+        var (center, turn) = Slot(index);
+        var pose = Motion.Pop(ageMs, turn);
+        layer = glow ? GlyphLayer.Glow : pose.Settled ? GlyphLayer.PopBody : GlyphLayer.PopLarge;
+        sprite = sheet.Get(Kind, glyphs[index], layer);
+        if (sprite.IsEmpty || pose.Alpha <= 0f) return false;
+
+        // 行き先だけをピクセルの境目に合わせ、動いている途中は丸めない。
+        // 揺れが終わって等倍の画像に替わるときも、位置が飛ばず、くっきり止まる。
+        var px = sheet.Sizes.PxOf(Kind);
+        var spot = new Vector2(MathF.Round(center * px), Middle * (pose.Scale.Y - 1f) * px);
+        if (pose.Slide > 0f) spot.X -= PopOffset(index) * pose.Slide * px;
+        var scale = pose.Scale / GlyphRasterizer.DetailOf(layer, px);
+        place = new Placement(Position + spot + (sprite.Offset * scale), scale, pose.Alpha);
+        return true;
+    }
+
+    /// <summary>
+    /// 桁ごとに弾む動きで、index 番目の文字を、出た瞬間に左へずらす長さ(文字サイズに対する比)。
+    /// 左どなりもまだ滑っている途中なので、その分を足して、間隔が書体ごとに決めた割合になるようにする。
+    /// </summary>
+    public readonly float PopOffset(int index)
+    {
+        var advance = FaceMetrics.Of(Face);
+        var loose = 1f - advance.Tight;
+        var left = Motion.PopSlide(Motion.PopStepMs);
+        var offset = loose * advance.Digit / (1f - left);
+        var before = Slot(0);
+        for (var i = 1; i <= index; i++)
+        {
+            var slot = Slot(i);
+            if (slot.Turn != before.Turn) offset = (loose * (slot.Center - before.Center)) + (offset * left);
+            before = slot;
+        }
+
+        return offset;
     }
 
     /// <summary>動かない数字の、index 番目の文字。center は数字の真ん中、zoom は画像に掛ける倍率。描くものがなければ false。</summary>
@@ -330,6 +402,12 @@ internal struct LiveNumber
         if (index >= body)
         {
             var bang = index - body;
+            if (bang == bangs)
+            {
+                var from = left + (digits * advance.Digit) + (commas * advance.Comma) + (bangs * advance.Bang);
+                return (from + ((advance.Mp + FaceMetrics.MpGap) / 2f), digits + bangs);
+            }
+
             return (left + (digits * advance.Digit) + (commas * advance.Comma) + ((bang + 0.5f) * advance.Bang), digits + bang);
         }
 

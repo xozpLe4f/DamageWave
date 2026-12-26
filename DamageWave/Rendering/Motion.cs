@@ -17,6 +17,12 @@ internal readonly record struct SlamPose(float Scale, float Alpha, float Flash, 
 internal readonly record struct CountPose(uint Value, bool Settled, float Alpha, float Height, float Light);
 
 /// <summary>
+/// 桁ごとに弾む1文字の状態。Slide は、左へのずれがどれだけ残っているか(1から0)。
+/// Settled は揺れが終わったか。そのあとは止まり、最後に縮みながら消える。
+/// </summary>
+internal readonly record struct PopPose(Vector2 Scale, float Alpha, float Slide, bool Settled);
+
+/// <summary>
 /// 仕様書5章の動き。経過時間(ミリ秒)だけから決まるので、フレームレートに左右されない。
 /// </summary>
 internal static class Motion
@@ -65,6 +71,28 @@ internal static class Motion
     /// <summary>カウントアップの数字が、消えながら上がる高さ。</summary>
     public const float CountRise = 1.27f;
 
+    /// <summary>桁ごとに弾む動きの、隣の文字との時間差。</summary>
+    public const float PopStepMs = 25f;
+
+    private const float PopAppearMs = 20f;
+    private const float PopLandMs = 143f;
+    private const float PopSettleMs = 485f;
+    private const float PopFadeFromMs = 1050f;
+    private const float PopEndMs = 1150f;
+
+    /// <summary>消えるときに縮む割合。</summary>
+    private const float PopShrink = 0.6f;
+
+    private static readonly (float Ms, float Scale)[] PopWidth =
+    [
+        (0f, 2.50f), (60f, 1.55f), (PopLandMs, 1.65f), (222f, 0.98f), (320f, 1.25f), (410f, 0.91f), (PopSettleMs, 1f),
+    ];
+
+    private static readonly (float Ms, float Scale)[] PopHeight =
+    [
+        (0f, 2f), (55f, 2f), (PopLandMs, 1f), (215f, 1.26f), (325f, 1.01f), (410f, 1.13f), (PopSettleMs, 1f),
+    ];
+
     private const float ShineStepMs = 35f;
     private const float ShineFromMs = 400f;
     private const float ShinePeakMs = 460f;
@@ -82,16 +110,24 @@ internal static class Motion
     private static readonly float[] StrikeTable = BuildBezier(0.5f, 0f, 0.9f, 0.6f);
     private static readonly float[] EchoTable = BuildBezier(0.15f, 0.7f, 0.4f, 1f);
 
-    /// <summary>左から index 番目の文字のウェーブ。peak は最高点の高さ。</summary>
-    public static GlyphPose Wave(float ageMs, int index, float peak)
+    /// <summary>動き終わって止まり、まだ消え始めていない時刻。数字を残しておくときは、ここで時間を止める。</summary>
+    public static float KeepAtMs(MotionStyle motion) => motion switch
+    {
+        MotionStyle.Count => CountRiseFromMs,
+        MotionStyle.Pop => PopFadeFromMs,
+        _ => FadeFromMs,
+    };
+
+    /// <summary>左から index 番目の文字のウェーブ。peak は最高点の高さ。shown なら、もう出ていた数字を動かし直すので、順番が来ていない桁も見せておく。</summary>
+    public static GlyphPose Wave(float ageMs, int index, float peak, bool shown = false)
     {
         if (ageMs < 0f || ageMs >= WaveLifeMs) return default;
 
         var t = ageMs - (index * StepMs);
-        if (t <= 0f) return default;
+        if (t <= 0f) return shown ? new GlyphPose(0f, 1f) : default;
 
         var fade = 1f - Progress(ageMs, FadeFromMs, WaveLifeMs);
-        return new GlyphPose(WaveHeight(t) * peak, EaseOut(t / OpaqueMs) * fade);
+        return new GlyphPose(WaveHeight(t) * peak, shown ? fade : EaseOut(t / OpaqueMs) * fade);
     }
 
     /// <summary>左から index 番目の文字が着地したときの光の強さ(0〜1)。跳ねる動きと同じだけ遅れて始まる。</summary>
@@ -120,8 +156,11 @@ internal static class Motion
             Sample(EchoTable, Progress(ageMs, SlamHitMs, EchoToMs)));
     }
 
-    /// <summary>カウントアップ。value の15分の1から15段階で増え、揃ったあと、上へ動きながら消える。</summary>
-    public static CountPose Count(float ageMs, uint value)
+    /// <summary>
+    /// カウントアップ。value の15分の1から15段階で増え、揃ったあと、上へ動きながら消える。
+    /// from があれば、もう出ている数字がそこから増えるので、15分の1ずつ近づき、薄くはしない。
+    /// </summary>
+    public static CountPose Count(float ageMs, uint value, uint from = 0)
     {
         if (ageMs < 0f || ageMs >= CountEndMs) return default;
 
@@ -129,14 +168,52 @@ internal static class Motion
         var step = settled ? CountSteps : Math.Min(CountSteps - 1, (int)(ageMs * (CountSteps - 1) / CountToMs) + 1);
 
         // 最後は必ず元の値にする。途中は、桁があふれないよう大きな型で掛けてから割る。
-        var shown = settled ? value : (uint)Math.Max(1UL, (ulong)value * (uint)step / CountSteps);
+        var start = Math.Min(from, value);
+        var shown = settled ? value : (uint)Math.Max(1UL, start + ((ulong)(value - start) * (uint)step / CountSteps));
         var rising = Progress(ageMs, CountRiseFromMs, CountEndMs);
         return new CountPose(
             shown,
             settled,
-            ageMs < CountAppearMs ? 0.2f + (0.8f * ageMs / CountAppearMs) : 1f - rising,
+            ageMs < CountAppearMs && start == 0 ? 0.2f + (0.8f * ageMs / CountAppearMs) : 1f - rising,
             CountRise * rising * rising * (3f - (2f * rising)),
             settled ? 1f - Progress(ageMs, CountToMs, CountToMs + CountLightMs) : 0f);
+    }
+
+    /// <summary>桁ごとに弾む動き。turn は、左から数えた順番。</summary>
+    public static PopPose Pop(float ageMs, int turn)
+    {
+        var t = ageMs - (turn * PopStepMs);
+        if (t <= 0f || t >= PopEndMs) return default;
+
+        var gone = Progress(t, PopFadeFromMs, PopEndMs);
+        return new PopPose(
+            new Vector2(Along(PopWidth, t, rushed: true), Along(PopHeight, t, rushed: false)) * (1f - (PopShrink * gone)),
+            MathF.Min(1f, t / PopAppearMs) * (1f - (gone * gone)),
+            PopSlide(t),
+            t >= PopSettleMs);
+    }
+
+    /// <summary>文字が出てから t ミリ秒の、左へのずれの残り(1から0)。勢いを落としながら、着地と同時に 0 になる。</summary>
+    public static float PopSlide(float t)
+    {
+        var left = 1f - Progress(t, 0f, PopLandMs);
+        return left * left * MathF.Sqrt(left);
+    }
+
+    /// <summary>桁ごとに弾む数字の、最後の文字が消える時刻。turns は、順番の数。</summary>
+    public static float PopLifeMs(int turns) => ((turns - 1) * PopStepMs) + PopEndMs;
+
+    /// <summary>表の間をなめらかにつなぐ。rushed なら、最初の区間だけは一気に変わり始める。</summary>
+    private static float Along((float Ms, float Scale)[] keys, float t, bool rushed)
+    {
+        for (var i = 1; i < keys.Length; i++)
+        {
+            if (t >= keys[i].Ms) continue;
+            var p = Progress(t, keys[i - 1].Ms, keys[i].Ms);
+            return float.Lerp(keys[i - 1].Scale, keys[i].Scale, rushed && i == 1 ? 1f - ((1f - p) * (1f - p)) : p * p * (3f - (2f * p)));
+        }
+
+        return 1f;
     }
 
     /// <summary>叩きつけのあと、左から右へ走る光が index 番目の文字を照らす強さ(0〜1)。</summary>

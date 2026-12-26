@@ -73,7 +73,7 @@ internal sealed class GlyphAtlas(ITextureProvider textures, IPluginLog log, stri
                 GlyphOrder order;
                 lock (gate) order = wanted!.Value;
 
-                var fontPath = Path.Combine(fontFolder, FaceMetrics.FileOf(order.Face));
+                var fontPath = Path.Combine(fontFolder, FaceMetrics.Of(order.Face).File);
                 var sheet = await Task.Run(() => GlyphRasterizer.Build(fontPath, order.Sizes, order.Palette, order.Motions, order.Face), token).ConfigureAwait(false);
                 var texture = await textures.CreateFromRawAsync(
                     RawImageSpecification.Rgba32(sheet.Width, sheet.Height), sheet.Pixels, $"DamageWave {name}", token).ConfigureAwait(false);

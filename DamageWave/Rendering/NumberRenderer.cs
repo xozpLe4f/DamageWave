@@ -10,15 +10,24 @@ namespace DamageWave.Rendering;
 /// <summary>用意した文字の画像を並べて、数字を描く。</summary>
 internal sealed class NumberRenderer : IDisposable
 {
+    /// <summary>
+    /// 継続ダメージの合計を、最後に足してから残しておく時間(実時間)。継続ダメージは約3秒ごとに届くので、それより長くする。
+    /// テスト表示は、再生速度を遅くすると間隔が延びるので、さらに長くする。
+    /// </summary>
+    private const double KeepTotalMs = 4000;
+    private const double KeepTestTotalMs = 6000;
+
     private readonly IScene scene;
     private readonly GlyphAtlas atlas;
     private readonly NumberBoard board = new();
+    private readonly DamageTally tally = new();
     private readonly UiCover cover;
     private readonly ScreenSink screenSink = new();
     private Look look;
     private AnimationClock clock;
     private DrawCost cost;
     private uint seed;
+    private double realMs;
 
     private int atlasVersion;
     private bool disposed;
@@ -60,6 +69,12 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>見た目の設定を変える。出ている途中の数字にも、次のフレームから効く。</summary>
     public void Apply(in Look value)
     {
+        if (look.Totals && !value.Totals)
+        {
+            tally.Clear();
+            board.ReleaseTotals();
+        }
+
         look = value;
         board.Limit = value.Limit;
         board.EnemyRaise = value.EnemyRaise;
@@ -72,6 +87,7 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>毎フレーム、数字を足す前に呼ぶ。</summary>
     public void BeginFrame(double nowMs)
     {
+        realMs = nowMs;
         clock.Advance(nowMs, look.Speed);
         if (!atlas.Swap()) return;
         atlasVersion++;
@@ -80,29 +96,60 @@ internal sealed class NumberRenderer : IDisposable
 
     /// <summary>画面上の決まった位置に出す。</summary>
     public void Spawn(NumberKind kind, uint value, int bangs, Vector2 position)
-        => Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, position, clock.Ms));
+    {
+        if (!AsTotal(kind))
+        {
+            Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, position, clock.Ms));
+            return;
+        }
+
+        var (before, total) = tally.Add(default, value, realMs, KeepTestTotalMs);
+        Add(Total(LiveNumber.Create(kind, total, 0, look.Commas, position, clock.Ms), before, realMs + KeepTestTotalMs));
+    }
 
     /// <summary>ゲーム内の対象に追従させる。</summary>
     public void Spawn(NumberKind kind, uint value, int bangs, Target target, Vector3 feet, float head)
-        => Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, target, feet, head, clock.Ms));
+    {
+        if (!AsTotal(kind))
+        {
+            Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, target, feet, head, clock.Ms));
+            return;
+        }
+
+        var (before, total) = tally.Add(target, value, realMs, KeepTotalMs);
+        Add(Total(LiveNumber.Create(kind, total, 0, look.Commas, target, feet, head, clock.Ms), before, realMs + KeepTotalMs));
+    }
 
     private void Add(LiveNumber number)
     {
         number.Face = Sheet?.Face ?? look.Face;
         number.Seed = seed++;
         number.Sparks = SparksOf(number.Kind);
-        board.Add(number);
+        if (number.IsTotal) board.Renew(number, Sheet?.Motions ?? look.Motions);
+        else board.Add(number);
     }
+
+    /// <summary>継続ダメージを、敵ごとの合計に足して出すか。</summary>
+    private bool AsTotal(NumberKind kind) => look.Totals && kind == NumberKind.DamageOverTime;
+
+    /// <summary>合計を出す数字の設定。合計にはクリティカルなどの区別がないので、「!」は付けない。</summary>
+    private static LiveNumber Total(in LiveNumber number, uint before, double keepUntilMs)
+        => number with { IsTotal = true, CountFrom = before, KeepUntilMs = keepUntilMs };
 
     private int SparksOf(NumberKind kind) => look.Motions.Of(kind) == MotionStyle.Slam ? look.Effects.Of(kind).Sparks : 0;
 
-    public void Clear() => board.Clear();
+    public void Clear()
+    {
+        board.Clear();
+        tally.Clear();
+    }
 
     /// <summary>
     /// 設定画面の中に、見本の数字を1つ描く。ageMs は出してからの時間、sampleSeed は火花のばらつきを決める番号。
     /// center は数字の高さの真ん中。波打つ数字は、跳ねる分だけ下に置く。
+    /// from は、合計を足していく見本での、足す前の合計。keep なら、動き終わっても消さない。
     /// </summary>
-    public void DrawSample(ImDrawListPtr drawList, NumberKind kind, uint value, int bangs, Vector2 center, float ageMs, uint sampleSeed)
+    public void DrawSample(ImDrawListPtr drawList, NumberKind kind, uint value, int bangs, Vector2 center, float ageMs, uint sampleSeed, uint from = 0, bool keep = false)
     {
         if (atlas.Current is not { } current) return;
 
@@ -112,6 +159,8 @@ internal sealed class NumberRenderer : IDisposable
         number.Face = current.Sheet.Face;
         number.Sparks = SparksOf(kind);
         number.Seed = sampleSeed;
+        (number.CountFrom, number.Continued) = (from, from > 0);
+        if (keep) ageMs = MathF.Min(ageMs, Motion.KeepAtMs(number.MotionOn(current.Sheet)));
         screenSink.Begin(drawList, current.Texture.Handle);
         LayNumber(screenSink, current.Sheet, number, ageMs);
     }
@@ -137,6 +186,7 @@ internal sealed class NumberRenderer : IDisposable
         cover.Rest();
         if (atlas.Current is not { } current) return;
 
+        realMs = nowMs;
         clock.Advance(nowMs, look.Speed);
         var busy = !board.IsEmpty;
         var started = Stopwatch.GetTimestamp();
@@ -149,7 +199,7 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>数字の位置を決め、文字を奥から順に渡す。</summary>
     private void Lay(IGlyphSink sink, GlyphSheet sheet, Vector2 screenTopLeft, Vector2 screenSize)
     {
-        board.Update(scene, clock.Ms, screenTopLeft, screenSize, sheet.Sizes);
+        board.Update(scene, clock.Ms, screenTopLeft, screenSize, sheet.Sizes, sheet.Motions, realMs);
 
         // 自分に関わる数字が手前に来るよう、控えめな数字を先に描く。叩きつける数字は、いちばん手前にする。
         for (var depth = 0; depth <= 2; depth++) LayGroup(sink, sheet, depth);
@@ -181,6 +231,11 @@ internal sealed class NumberRenderer : IDisposable
             case MotionStyle.Count:
                 LayCount(sink, sheet, number, age);
                 return;
+            case MotionStyle.Pop:
+                // 重なった桁の境目が見えるよう、本体は左から順に、右の文字ほど手前に描く。
+                if (look.Glow) LayPop(sink, sheet, number, age, glow: true);
+                LayPop(sink, sheet, number, age, glow: false);
+                return;
         }
 
         // 隣の文字の光が数字の上にかからないよう、先に光をすべて描く。
@@ -200,10 +255,19 @@ internal sealed class NumberRenderer : IDisposable
         }
     }
 
+    private static void LayPop(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, bool glow)
+    {
+        // 文字は1つずつ違う時刻に出て消えるので、描かないものがあっても続ける。
+        for (var i = 0; i < number.Length; i++)
+        {
+            if (number.TryPlacePop(sheet, i, glow, age, out var layer, out var sprite, out var place)) sink.Add(number.SpriteIndex(i, layer), sprite, place);
+        }
+    }
+
     /// <summary>カウントアップの数字。奥から、いつもの光、揃ったときの強い光、本体、文字の輝きの順に描く。</summary>
     private void LayCount(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
     {
-        var pose = Motion.Count(age, number.Value);
+        var pose = Motion.Count(age, number.Value, number.CountFrom);
         if (pose.Alpha <= 0f) return;
 
         var shown = number.Counting(pose);
