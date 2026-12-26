@@ -49,18 +49,24 @@ internal sealed class SettingsView
         (NumberKind.Critical, "自分の攻撃", "クリティカル、ダイレクトヒット"),
         (NumberKind.DamageOverTime, "自分の継続ダメージ", null),
         (NumberKind.Heal, "回復", "自分が受けた分と、かけた分"),
+        (NumberKind.MpHeal, "MP回復", "自分が受けた分と、かけた分"),
         (NumberKind.Taken, "自分が受けたダメージ", null),
         (NumberKind.Other, "他人の攻撃", null),
         (NumberKind.Ally, "味方が受けたダメージ", null),
     ];
+
+    /// <summary>種類を選ぶボタンの幅。Settings.AttackKinds と同じ並びで、名前の長さに合わせる。</summary>
+    private static readonly float[] TabWidths = [118f, 142f, 152f, 188f, 156f];
 
     private static readonly DisplayMode[] AllModes = [DisplayMode.Replace, DisplayMode.Standard, DisplayMode.Hidden];
     private static readonly DisplayMode[] WithoutReplace = [DisplayMode.Standard, DisplayMode.Hidden];
     private static readonly string[] AllModeNames = [.. AllModes.Select(NameOf)];
     private static readonly string[] WithoutReplaceNames = [.. WithoutReplace.Select(NameOf)];
 
-    private static readonly MotionStyle[] MotionStyles = [MotionStyle.Wave, MotionStyle.Count, MotionStyle.Slam];
-    private static readonly string[] MotionNames = ["波打つ", "カウントアップ", "叩きつける"];
+    private static readonly MotionStyle[] MotionStyles = [MotionStyle.Wave, MotionStyle.Count, MotionStyle.Slam, MotionStyle.Pop];
+    private static readonly string[] MotionNames = ["波打つ", "カウントアップ", "叩きつける", "桁ごとに弾む"];
+    private static readonly NumberFace[] Faces = Enum.GetValues<NumberFace>();
+    private static readonly string[] FaceNames = ["角ばった文字", "丸文字", "ドット", "石碑", "魔導書"];
     private static readonly SparkStyle[] SparkStyles = [SparkStyle.Burst, SparkStyle.Trail, SparkStyle.Needle, SparkStyle.Ember];
     private static readonly string[] SparkNames = ["閃光と粒", "光の尾", "鋭い閃光", "光の粒"];
 
@@ -230,8 +236,17 @@ internal sealed class SettingsView
         }
 
         var (value, bangs) = SampleNumbers.Of(kind, settings.Motions);
+        var (from, keep) = (0u, false);
+        if (kind == NumberKind.DamageOverTime && settings.DamageOverTimeTotals)
+        {
+            // 5回足したところで消し、初めからやり直す。
+            var step = seed % 5;
+            (from, keep) = (value * step, step < 4);
+            value *= step + 1;
+        }
+
         ui.List.PushClipRect(ui.At(Side, Head), ui.At(Width, Head + StageHeight), true);
-        renderer.DrawSample(ui.List, kind, value, bangs, ui.At(Side + (Main / 2f), Head + (StageHeight / 2f)), (float)(now - shownMs), seed);
+        renderer.DrawSample(ui.List, kind, value, bangs, ui.At(Side + (Main / 2f), Head + (StageHeight / 2f)), (float)(now - shownMs), seed, from, keep);
         ui.List.PopClipRect();
     }
 
@@ -250,7 +265,7 @@ internal sealed class SettingsView
 
         const float size = Left + 526f;
         var motion = settings.Motions.Of(kind);
-        if (ui.Choose("motion", MotionNames, Left, top + 18f, 342f, Array.IndexOf(MotionStyles, motion), 3, font: UiFont.Small) is { } picked)
+        if (ui.Choose("motion", MotionNames, Left, top + 8f, 342f, Array.IndexOf(MotionStyles, motion), 2, 24f, UiFont.Small) is { } picked)
         {
             settings.SetMotion(kind, MotionStyles[picked]);
             Commit(replay: true);
@@ -271,27 +286,30 @@ internal sealed class SettingsView
         {
             case MotionStyle.Slam: DrawSlamEffects(top + 100f); break;
             case MotionStyle.Count: DrawSettle(top + 100f); break;
+            case MotionStyle.Pop: DrawPop(top + 100f); break;
             default: DrawLanding(top + 100f); break;
         }
 
+        if (kind == NumberKind.DamageOverTime) DrawTotals(top + 222f);
         DrawFoot(Height - 58f);
     }
 
-    /// <summary>4種類の数字そのものを、選ぶボタンにする。</summary>
+    /// <summary>それぞれの種類の数字そのものを、選ぶボタンにする。</summary>
     private void DrawTabs(float top)
     {
-        var width = Main / Settings.AttackKinds.Length;
+        var left = Side;
         ui.Fill(Side, top, Main, TabHeight, Theme.Shade, alpha: Theme.TabShade);
         for (var i = 0; i < Settings.AttackKinds.Length; i++)
         {
             var target = Settings.AttackKinds[i];
-            var left = Side + (i * width);
+            var width = TabWidths[i];
             var here = target == kind;
             var pressed = ui.Press($"kind.{i}", left, top, width, TabHeight, out var hovered);
             if (here || hovered) ui.Fill(left, top, width, TabHeight, Theme.White, alpha: here ? 0.11f : 0.05f);
             if (here) ui.Fill(left, top + TabHeight - 3f, width, 3f, ui.Accent);
             DrawSample(target, left + (width / 2f), top + 22f, width * 0.86f);
             ui.TextCenter(left + (width / 2f), top + 49f, NameOf(target), here ? Theme.Text : Theme.Sub, UiFont.Small);
+            left += width;
             if (!pressed || here) continue;
             kind = target;
             scaleDraft = null;
@@ -323,7 +341,7 @@ internal sealed class SettingsView
         ui.Frame(x, top, width, height, hovered ? Theme.Text : Theme.Line, 6f, 2f);
 
         ui.Enabled = settings.HasColor(kind);
-        if (ui.Link("color.reset", "既定に戻す", x + width + 10f, middle))
+        if (ui.Link("color.reset", kind == NumberKind.DamageOverTime ? "通常と同じ" : "既定に戻す", x + width + 10f, middle))
         {
             settings.SetColor(kind, null);
             Commit();
@@ -366,7 +384,23 @@ internal sealed class SettingsView
     private void DrawSettle(float y)
     {
         Toggle("settle", "確定の光", Left, y, settings.Settle.Of(kind), on => settings.SetSettle(kind, on));
-        ui.Text(Left, y + 32f, "ダメージの15分の1から増えていき、値が揃った瞬間に、数字全体が光ります。", Theme.Sub, UiFont.Small);
+        var adding = kind == NumberKind.DamageOverTime && settings.DamageOverTimeTotals;
+        ui.Text(Left, y + 32f, adding ? "前の合計から増えていき、値が揃った瞬間に、数字全体が光ります。" : "ダメージの15分の1から増えていき、値が揃った瞬間に、数字全体が光ります。", Theme.Sub, UiFont.Small);
+    }
+
+    /// <summary>継続ダメージだけの設定。どの動きでも同じ場所に出す。</summary>
+    private void DrawTotals(float y)
+    {
+        const float right = Left + 518f;
+        ui.Fill(right, y - 22f, 190f, 1f, Theme.Line);
+        Toggle("totals", "蓄積表示", right, y, settings.DamageOverTimeTotals, on => settings.DamageOverTimeTotals = on);
+        ui.Paragraph(right, y + 28f, 190f, "同じ敵への継続ダメージを足し、合計を出し続けます。", Theme.Sub);
+    }
+
+    private void DrawPop(float y)
+    {
+        ui.Text(Left, y, "桁が左から順に大きく飛び出し、縮みながら並んで、軽く弾みます。", Theme.Sub, UiFont.Small);
+        ui.Text(Left, y + 22f, "この動きには、選べるエフェクトはありません。", Theme.Sub, UiFont.Small);
     }
 
     private void DrawSlamEffects(float y)
@@ -439,10 +473,10 @@ internal sealed class SettingsView
                 var top = edge + (i * row);
                 var pressed = ui.Press($"copy.{i}", edge, top, width - (edge * 2f), row, out var hovered);
                 if (hovered) ui.Fill(edge, top, width - (edge * 2f), row, Theme.Hover, 6f);
-                ui.Text(edge + 12f, top + (row / 2f), all ? "3つすべて" : NameOf(others[i]), Theme.Text);
+                ui.Text(edge + 12f, top + (row / 2f), all ? $"{others.Length}つすべて" : NameOf(others[i]), Theme.Text);
                 if (!pressed) continue;
                 foreach (var to in all ? others : [others[i]]) settings.CopyMotion(kind, to);
-                copied = all ? "3つすべてに写しました。" : $"{NameOf(others[i])}に写しました。";
+                copied = all ? $"{others.Length}つすべてに写しました。" : $"{NameOf(others[i])}に写しました。";
                 Commit();
                 ImGui.CloseCurrentPopup();
             }
@@ -488,7 +522,7 @@ internal sealed class SettingsView
             Commit();
         }
 
-        ui.Text(Left, Height - 30f, "ミス、無効、MP回復、バフとデバフは、いつも標準の表示です。", Theme.Sub, UiFont.Small);
+        ui.Text(Left, Height - 30f, "ミス、無効、他人が他人に回復したMP、バフとデバフは、いつも標準の表示です。", Theme.Sub, UiFont.Small);
     }
 
     // ------------------------------------------------------------------
@@ -542,20 +576,21 @@ internal sealed class SettingsView
     private void DrawFaces(float x, float y)
     {
         const float gap = 10f;
-        const float plate = 48f;
-        const float height = 82f;
+        const float plate = 38f;
+        const float height = 64f;
         var width = (Right - x - gap) / 2f;
-        var top = y + 18f;
         ui.Text(x, y, "数字の書体", Theme.Sub, UiFont.Small);
-        foreach (var face in Enum.GetValues<NumberFace>())
+        foreach (var face in Faces)
         {
             samples.Prepare(SamplePx * ui.Scale, settings.Palette, face);
-            var left = x + ((int)face * (width + gap));
+            var (row, column) = Math.DivRem((int)face, 2);
+            var left = x + (column * (width + gap));
+            var top = y + 18f + (row * (height + gap));
             var here = settings.Face == face;
             var pressed = ui.Press($"face.{face}", left, top, width, height, out var hovered);
             ui.Fill(left, top, width, plate, Theme.Plate, 10f, ImDrawFlags.RoundCornersTop);
             DrawSample(face, kind, left + (width / 2f), top + (plate / 2f), width - 24f);
-            ui.TextCenter(left + (width / 2f), top + plate + ((height - plate) / 2f), face == NumberFace.Round ? "丸文字" : "角ばった文字", here || hovered ? Theme.Text : Theme.Sub, UiFont.Small);
+            ui.TextCenter(left + (width / 2f), top + plate + ((height - plate) / 2f), FaceNames[(int)face], here || hovered ? Theme.Text : Theme.Sub, UiFont.Small);
             ui.Frame(left, top, width, height, here ? ui.Accent : hovered ? Theme.Hover : Theme.Line, 10f, 2f);
             if (!pressed || here) continue;
             settings.Face = face;
@@ -662,6 +697,7 @@ internal sealed class SettingsView
         NumberKind.Normal => "通常",
         NumberKind.Direct => "ダイレクトヒット",
         NumberKind.Critical => "クリティカルヒット",
+        NumberKind.DamageOverTime => "継続ダメージ",
         _ => "ダイレクト+クリティカル",
     };
 
