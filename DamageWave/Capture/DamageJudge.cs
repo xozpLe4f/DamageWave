@@ -33,7 +33,7 @@ internal enum Verdict : byte
     /// <summary>標準の表示を止め、何も出さない。</summary>
     Hide,
 
-    /// <summary>ダメージでも回復でもない。ミス、無効、MP回復、バフとデバフなど。</summary>
+    /// <summary>ダメージでも回復でもない。ミス、無効、バフとデバフなど。</summary>
     NotNumber,
 
     /// <summary>値が負。</summary>
@@ -61,9 +61,10 @@ internal static class DamageJudge
     private const int Critical = 2;
     private const int CriticalDirectHit = 3;
     private const int Healing = 21;
+    private const int MpRecovery = 22;
     private const int HealingCritical = 34;
 
-    public static bool IsNumber(int kind) => IsDamage(kind) || kind is Healing or HealingCritical;
+    public static bool IsNumber(int kind) => IsDamage(kind) || kind is Healing or HealingCritical or MpRecovery;
 
     public static Decision Decide(in Hit hit)
     {
@@ -71,7 +72,8 @@ internal static class DamageJudge
 
         // バリアなどで全部防いだときは、標準でも「0」と出る。0は普通の数字として扱う。
         if (hit.Value < 0) return new Decision(Verdict.NoValue);
-        return IsDamage(hit.Kind) ? DecideDamage(hit) : DecideHeal(hit);
+        if (IsDamage(hit.Kind)) return DecideDamage(hit);
+        return hit.Kind == MpRecovery ? DecideMp(hit) : DecideHeal(hit);
     }
 
     private static bool IsDamage(int kind) => kind is >= 0 and <= LastDamage;
@@ -106,6 +108,12 @@ internal static class DamageJudge
         if (hit.Target == TargetRole.Enemy && hit.Source == SourceRole.Other) return new Decision(Verdict.Show, NumberKind.Other, bangs);
         return new Decision(Verdict.Unclear);
     }
+
+    /// <summary>自分が受けた分とかけた分だけを出す。ほかの人どうしの分は、標準の表示に任せる。</summary>
+    private static Decision DecideMp(in Hit hit)
+        => hit.Target == TargetRole.Me || hit.Source is SourceRole.Me or SourceRole.MyPet
+            ? new Decision(Verdict.Show, NumberKind.MpHeal)
+            : new Decision(Verdict.Unclear);
 
     private static Decision DecideHeal(in Hit hit)
     {

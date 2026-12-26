@@ -68,6 +68,9 @@ internal sealed unsafe class DamageCapture : IDisposable
         public BattleChara* Target;
         public int Entries;
         public bool Handled;
+
+        /// <summary>MP回復は、HPの数字と同じ依頼で届いても、別の1件として扱う。</summary>
+        public bool HandledMp;
     }
 
     public DamageCapture(IGameInteropProvider interop, IFlyTextGui flyText, IPluginLog log, Stopwatch clock, CaptureLog records, Settings settings)
@@ -285,7 +288,8 @@ internal sealed unsafe class DamageCapture : IDisposable
     private bool TryQueue(BattleChara* target, in Decision decision, uint value)
     {
         // 1回の依頼で複数届いたときは、2件目からは止めるだけにして、二重に出さない。
-        if (current.Handled) return true;
+        var isMp = decision.Number == NumberKind.MpHeal;
+        if (isMp ? current.HandledMp : current.Handled) return true;
         if (!IsDrawing()) return false;
 
         // Height は見た目の高さと合わないので、名前が出る高さを頭の位置とみなす。
@@ -299,7 +303,8 @@ internal sealed unsafe class DamageCapture : IDisposable
                 decision.Number, value, decision.Bangs, new Target(target->EntityId, target->ObjectIndex), target->Position, head);
         }
 
-        current.Handled = true;
+        if (isMp) current.HandledMp = true;
+        else current.Handled = true;
         return true;
     }
 
