@@ -74,7 +74,7 @@ public sealed class Plugin : IDalamudPlugin
         test = new TestDisplay(renderer);
         uiReport = new UiReport(textures, readback, log);
         native = new NativeCanvas(overlay, framework, textures, log, renderer, crashMark, () => clock.Elapsed.TotalMilliseconds);
-        uiFonts = new DalamudFonts(pluginInterface.UiBuilder, Path.Combine(fontFolder, FaceMetrics.FileOf(NumberFace.Angular)));
+        uiFonts = new DalamudFonts(pluginInterface.UiBuilder, Path.Combine(fontFolder, FaceMetrics.Of(NumberFace.Angular).File));
         samples = new SampleGlyphs(textures, log, fontFolder);
         settingsWindow = new SettingsWindow(
             new SettingsView(settings, renderer, samples, test, uiFonts, DescribeStatus, DescribeMethod, ApplySettings, SaveSettings), uiFonts);

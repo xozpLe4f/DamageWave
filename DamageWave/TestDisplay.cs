@@ -22,7 +22,7 @@ internal sealed class TestDisplay(NumberRenderer renderer)
     private static readonly NumberKind[] AllKinds =
     [
         NumberKind.Normal, NumberKind.Direct, NumberKind.Critical, NumberKind.CriticalDirect, NumberKind.Heal,
-        NumberKind.Heal, NumberKind.Taken, NumberKind.DamageOverTime, NumberKind.Other, NumberKind.Ally,
+        NumberKind.Heal, NumberKind.Taken, NumberKind.DamageOverTime, NumberKind.Other, NumberKind.Ally, NumberKind.MpHeal,
     ];
 
     private double nextMs;

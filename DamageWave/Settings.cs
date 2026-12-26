@@ -44,7 +44,7 @@ public sealed class Settings : IPluginConfiguration
     public const int MaxLimit = NumberBoard.Capacity;
 
     /// <summary>色、大きさ、動き、エフェクトを別々に選べる種類。</summary>
-    internal static readonly NumberKind[] AttackKinds = [NumberKind.Normal, NumberKind.Direct, NumberKind.Critical, NumberKind.CriticalDirect];
+    internal static readonly NumberKind[] AttackKinds = [NumberKind.Normal, NumberKind.Direct, NumberKind.Critical, NumberKind.CriticalDirect, NumberKind.DamageOverTime];
 
     public int Version { get; set; } = 1;
 
@@ -61,6 +61,8 @@ public sealed class Settings : IPluginConfiguration
     public DisplayMode DamageOverTime { get; set; }
 
     public DisplayMode Heal { get; set; }
+
+    public DisplayMode MpHeal { get; set; }
 
     public DisplayMode Taken { get; set; }
 
@@ -86,6 +88,8 @@ public sealed class Settings : IPluginConfiguration
 
     public int CriticalDirectScale { get; set; } = 100;
 
+    public int DamageOverTimeScale { get; set; } = 100;
+
     public float Speed { get; set; } = 1f;
 
     /// <summary>跳ねる高さの倍率。</summary>
@@ -105,6 +109,11 @@ public sealed class Settings : IPluginConfiguration
 
     public MotionStyle CriticalDirectMotion { get; set; } = MotionStyle.Slam;
 
+    public MotionStyle DamageOverTimeMotion { get; set; }
+
+    /// <summary>継続ダメージを敵ごとに足していき、合計を次の分が届くまで残すか。</summary>
+    public bool DamageOverTimeTotals { get; set; }
+
     /// <summary>叩きつけに足すエフェクト。自分の攻撃の種類ごとに選ぶ。</summary>
     public EffectSettings NormalEffects { get; set; } = new();
 
@@ -113,6 +122,8 @@ public sealed class Settings : IPluginConfiguration
     public EffectSettings CriticalEffects { get; set; } = new();
 
     public EffectSettings CriticalDirectEffects { get; set; } = new();
+
+    public EffectSettings DamageOverTimeEffects { get; set; } = new();
 
     /// <summary>着地した桁を光らせるか。自分の攻撃の種類ごとに選ぶ。波打つ種類だけに効く。</summary>
     public bool NormalLanding { get; set; } = true;
@@ -123,6 +134,9 @@ public sealed class Settings : IPluginConfiguration
 
     public bool CriticalDirectLanding { get; set; } = true;
 
+    /// <summary>1.18.0 までは光らなかったので、選ばれるまでは光らせない。</summary>
+    public bool DamageOverTimeLanding { get; set; }
+
     /// <summary>カウントアップの値が揃った瞬間に光らせるか。カウントアップの種類だけに効く。</summary>
     public bool NormalSettle { get; set; } = true;
 
@@ -131,6 +145,8 @@ public sealed class Settings : IPluginConfiguration
     public bool CriticalSettle { get; set; } = true;
 
     public bool CriticalDirectSettle { get; set; } = true;
+
+    public bool DamageOverTimeSettle { get; set; } = true;
 
     /// <summary>クリティカルの「!」と、ダイレクトヒットも重なったときの「!!」を付けるか。</summary>
     public bool Marks { get; set; } = true;
@@ -153,11 +169,15 @@ public sealed class Settings : IPluginConfiguration
 
     public uint? CriticalDirectColor { get; set; }
 
+    /// <summary>null なら、通常ダメージの色に合わせる。</summary>
+    public uint? DamageOverTimeColor { get; set; }
+
     internal DisplayMode ModeOf(NumberKind kind) => kind switch
     {
         NumberKind.Normal => Normal,
         NumberKind.Direct or NumberKind.Critical or NumberKind.CriticalDirect => Gold,
         NumberKind.Heal => Heal,
+        NumberKind.MpHeal => MpHeal,
         NumberKind.Taken => Taken,
         NumberKind.DamageOverTime => DamageOverTime,
         NumberKind.Other => Other,
@@ -172,6 +192,7 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Normal: Normal = mode; break;
             case NumberKind.Direct or NumberKind.Critical or NumberKind.CriticalDirect: Gold = mode; break;
             case NumberKind.Heal: Heal = mode; break;
+            case NumberKind.MpHeal: MpHeal = mode; break;
             case NumberKind.Taken: Taken = mode; break;
             case NumberKind.DamageOverTime: DamageOverTime = mode; break;
             case NumberKind.Other: Other = mode; break;
@@ -179,10 +200,10 @@ public sealed class Settings : IPluginConfiguration
         }
     }
 
-    internal Palette Palette => new(NormalColor, DirectColor, CriticalColor, CriticalDirectColor);
+    internal Palette Palette => new(NormalColor, DirectColor, CriticalColor, CriticalDirectColor, DamageOverTimeColor);
 
     /// <summary>既定ではない色が選ばれているか。</summary>
-    internal bool HasColor(NumberKind kind) => Palette.ChosenFor(kind) is not null;
+    internal bool HasColor(NumberKind kind) => (kind == NumberKind.DamageOverTime ? DamageOverTimeColor : Palette.ChosenFor(kind)) is not null;
 
     internal void SetColor(NumberKind kind, uint? color)
     {
@@ -192,6 +213,7 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectColor = color; break;
             case NumberKind.Critical: CriticalColor = color; break;
             case NumberKind.CriticalDirect: CriticalDirectColor = color; break;
+            case NumberKind.DamageOverTime: DamageOverTimeColor = color; break;
         }
     }
 
@@ -202,6 +224,7 @@ public sealed class Settings : IPluginConfiguration
         NumberKind.Direct => DirectScale,
         NumberKind.Critical => CriticalScale,
         NumberKind.CriticalDirect => CriticalDirectScale,
+        NumberKind.DamageOverTime => DamageOverTimeScale,
         _ => 100,
     };
 
@@ -213,10 +236,11 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectScale = scale; break;
             case NumberKind.Critical: CriticalScale = scale; break;
             case NumberKind.CriticalDirect: CriticalDirectScale = scale; break;
+            case NumberKind.DamageOverTime: DamageOverTimeScale = scale; break;
         }
     }
 
-    internal KindEffects Effects => new(NormalEffects.ToEffects(), DirectEffects.ToEffects(), CriticalEffects.ToEffects(), CriticalDirectEffects.ToEffects());
+    internal KindEffects Effects => new(NormalEffects.ToEffects(), DirectEffects.ToEffects(), CriticalEffects.ToEffects(), CriticalDirectEffects.ToEffects(), DamageOverTimeEffects.ToEffects());
 
     /// <summary>自分の攻撃の種類の、叩きつけのエフェクト。</summary>
     internal EffectSettings EffectsOf(NumberKind kind) => kind switch
@@ -225,6 +249,7 @@ public sealed class Settings : IPluginConfiguration
         NumberKind.Direct => DirectEffects,
         NumberKind.Critical => CriticalEffects,
         NumberKind.CriticalDirect => CriticalDirectEffects,
+        NumberKind.DamageOverTime => DamageOverTimeEffects,
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -236,6 +261,7 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectEffects = effects; break;
             case NumberKind.Critical: CriticalEffects = effects; break;
             case NumberKind.CriticalDirect: CriticalDirectEffects = effects; break;
+            case NumberKind.DamageOverTime: DamageOverTimeEffects = effects; break;
         }
     }
 
@@ -254,7 +280,7 @@ public sealed class Settings : IPluginConfiguration
 
     private static MotionStyle FromSlam(bool on) => on ? MotionStyle.Slam : MotionStyle.Wave;
 
-    // 1.12.0 までは、エフェクトは4種類に共通だった。その保存ファイルを読んだときだけ、4種類すべてに同じ値を入れる。書き出しはしない。
+    // 1.12.0 までは、エフェクトは種類に共通だった。その保存ファイルを読んだときだけ、すべての種類に同じ値を入れる。書き出しはしない。
     [JsonProperty("Echo")]
     private bool SharedEcho { set => ShareEffects(e => e.Echo = value); }
 
@@ -306,9 +332,10 @@ public sealed class Settings : IPluginConfiguration
         SetLanding(kind, initial.Landing.Of(kind));
         SetSettle(kind, initial.Settle.Of(kind));
         SetEffects(kind, initial.EffectsOf(kind));
+        if (kind == NumberKind.DamageOverTime) DamageOverTimeTotals = initial.DamageOverTimeTotals;
     }
 
-    internal KindMotions Motions => new(NormalMotion, DirectMotion, CriticalMotion, CriticalDirectMotion);
+    internal KindMotions Motions => new(NormalMotion, DirectMotion, CriticalMotion, CriticalDirectMotion, DamageOverTimeMotion);
 
     internal void SetMotion(NumberKind kind, MotionStyle motion)
     {
@@ -318,10 +345,11 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectMotion = motion; break;
             case NumberKind.Critical: CriticalMotion = motion; break;
             case NumberKind.CriticalDirect: CriticalDirectMotion = motion; break;
+            case NumberKind.DamageOverTime: DamageOverTimeMotion = motion; break;
         }
     }
 
-    internal KindSwitches Settle => new(NormalSettle, DirectSettle, CriticalSettle, CriticalDirectSettle);
+    internal KindSwitches Settle => new(NormalSettle, DirectSettle, CriticalSettle, CriticalDirectSettle, DamageOverTimeSettle);
 
     internal void SetSettle(NumberKind kind, bool on)
     {
@@ -331,10 +359,11 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectSettle = on; break;
             case NumberKind.Critical: CriticalSettle = on; break;
             case NumberKind.CriticalDirect: CriticalDirectSettle = on; break;
+            case NumberKind.DamageOverTime: DamageOverTimeSettle = on; break;
         }
     }
 
-    internal KindSwitches Landing => new(NormalLanding, DirectLanding, CriticalLanding, CriticalDirectLanding);
+    internal KindSwitches Landing => new(NormalLanding, DirectLanding, CriticalLanding, CriticalDirectLanding, DamageOverTimeLanding);
 
     internal void SetLanding(NumberKind kind, bool on)
     {
@@ -344,12 +373,13 @@ public sealed class Settings : IPluginConfiguration
             case NumberKind.Direct: DirectLanding = on; break;
             case NumberKind.Critical: CriticalLanding = on; break;
             case NumberKind.CriticalDirect: CriticalDirectLanding = on; break;
+            case NumberKind.DamageOverTime: DamageOverTimeLanding = on; break;
         }
     }
 
-    internal GlyphSizes Sizes => new(Size, NormalScale / 100f, DirectScale / 100f, CriticalScale / 100f, CriticalDirectScale / 100f);
+    internal GlyphSizes Sizes => new(Size, NormalScale / 100f, DirectScale / 100f, CriticalScale / 100f, CriticalDirectScale / 100f, DamageOverTime: DamageOverTimeScale / 100f);
 
-    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette);
+    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette, DamageOverTimeTotals);
 
     /// <summary>見た目と種類ごとの扱いを初期値に戻す。置き換えのオンとオフは変えない。</summary>
     internal void Reset() => CopyFrom(new Settings { Enabled = Enabled });
@@ -371,6 +401,7 @@ public sealed class Settings : IPluginConfiguration
         DirectScale = Math.Clamp(DirectScale, MinScale, MaxScale);
         CriticalScale = Math.Clamp(CriticalScale, MinScale, MaxScale);
         CriticalDirectScale = Math.Clamp(CriticalDirectScale, MinScale, MaxScale);
+        DamageOverTimeScale = Math.Clamp(DamageOverTimeScale, MinScale, MaxScale);
         foreach (var kind in AttackKinds)
         {
             if (!Enum.IsDefined(Motions.Of(kind))) SetMotion(kind, initial.Motions.Of(kind));
@@ -388,6 +419,7 @@ public sealed class Settings : IPluginConfiguration
         DirectColor &= 0xFFFFFF;
         CriticalColor &= 0xFFFFFF;
         CriticalDirectColor &= 0xFFFFFF;
+        DamageOverTimeColor &= 0xFFFFFF;
     }
 
     private void CopyFrom(Settings other)
@@ -402,6 +434,8 @@ public sealed class Settings : IPluginConfiguration
         DirectScale = other.DirectScale;
         CriticalScale = other.CriticalScale;
         CriticalDirectScale = other.CriticalDirectScale;
+        DamageOverTimeScale = other.DamageOverTimeScale;
+        DamageOverTimeTotals = other.DamageOverTimeTotals;
         Speed = other.Speed;
         Bounce = other.Bounce;
         EnemyHeight = other.EnemyHeight;
@@ -422,5 +456,6 @@ public sealed class Settings : IPluginConfiguration
         DirectColor = other.DirectColor;
         CriticalColor = other.CriticalColor;
         CriticalDirectColor = other.CriticalDirectColor;
+        DamageOverTimeColor = other.DamageOverTimeColor;
     }
 }

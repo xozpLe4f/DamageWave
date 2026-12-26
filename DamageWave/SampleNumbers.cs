@@ -16,6 +16,7 @@ internal static class SampleNumbers
         NumberKind.Heal => (24680, 0),
         NumberKind.Taken => (38417, 0),
         NumberKind.DamageOverTime => (8203, 0),
+        NumberKind.MpHeal => (1500, 0),
         NumberKind.Other => (64105, 0),
         _ => (29350, 0),
     };
