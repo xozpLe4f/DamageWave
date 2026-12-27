@@ -51,6 +51,10 @@ internal struct CaptureRecord
     public int Order;
 
     public bool Replaced;
+
+    /// <summary>敵に付いていた継続ダメージの効果の数と、そのうち自分の分の数。誰が付けたかは残さない。</summary>
+    public int Dots;
+    public int OwnDots;
 }
 
 /// <summary>直近の記録を決まった大きさの配列に持つ。戦闘中にメモリもファイルも使わない。</summary>
@@ -106,20 +110,20 @@ internal sealed class CaptureLog
 
         var text = new StringBuilder();
         text.Append("# ").AppendLine(header);
-        text.AppendLine("ms\tfrom\tkind\toption\tsrcRel\ttgtRel\tactKind\tactId\tv1\tv2\tv3\ttick\tsource\ttarget\tverdict\tnumber\tbangs\theight\tnameplate\torder\treplaced\towner\tstatus\townerType");
+        text.AppendLine("ms\tfrom\tkind\toption\tsrcRel\ttgtRel\tactKind\tactId\tv1\tv2\tv3\ttick\tsource\ttarget\tverdict\tnumber\tbangs\theight\tnameplate\torder\treplaced\towner\tstatus\townerType\tdots\tmyDots\tshare");
         foreach (var r in copy)
         {
             text.Append(CultureInfo.InvariantCulture, $"{r.TimeMs:0}\t{(r.IsFlyText ? "flytext" : "entry")}\t{r.Kind}\t{r.Option}\t{r.SourceRelation}\t{r.TargetRelation}\t")
                 .Append(CultureInfo.InvariantCulture, $"{r.ActionKind}\t{r.ActionId}\t{r.Value1}\t{r.Value2}\t{r.Value3}\t");
             if (r.IsFlyText)
             {
-                text.AppendLine("-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-");
+                text.AppendLine("-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-");
                 continue;
             }
 
             var number = r.Decision.Verdict == Verdict.Show ? r.Decision.Number.ToString() : "-";
             text.Append(CultureInfo.InvariantCulture, $"{(r.Hit.IsTick ? 1 : 0)}\t{r.Hit.Source}\t{r.Hit.Target}\t{r.Decision.Verdict}\t{number}\t{r.Decision.Bangs}\t")
-                .Append(CultureInfo.InvariantCulture, $"{r.TargetHeight:0.00}\t{r.TargetNameplate:0.00}\t{r.Order}\t{(r.Replaced ? 1 : 0)}\t{r.Owner}\t{r.StatusId}\t{r.OwnerType:X2}")
+                .Append(CultureInfo.InvariantCulture, $"{r.TargetHeight:0.00}\t{r.TargetNameplate:0.00}\t{r.Order}\t{(r.Replaced ? 1 : 0)}\t{r.Owner}\t{r.StatusId}\t{r.OwnerType:X2}\t{r.Dots}\t{r.OwnDots}\t{r.Hit.Value}")
                 .AppendLine();
         }
 

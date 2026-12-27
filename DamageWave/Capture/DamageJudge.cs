@@ -56,6 +56,7 @@ internal static class DamageJudge
 {
     // Dalamud の FlyTextKind と同じ番号。0〜3はオートアタックと継続ダメージ、4〜7は技のダメージ。
     // それぞれ、通常、ダイレクトヒット、クリティカル、両方の順。
+    private const int LastTickDamage = 3;
     private const int LastDamage = 7;
     private const int DirectHit = 1;
     private const int Critical = 2;
@@ -76,6 +77,9 @@ internal static class DamageJudge
         return hit.Kind == MpRecovery ? DecideMp(hit) : DecideHeal(hit);
     }
 
+    /// <summary>継続ダメージの番号か。オートアタックも同じ番号なので、継続ダメージの処理の中で届いたものだけに使う。</summary>
+    public static bool IsTickDamage(int kind) => kind is >= 0 and <= LastTickDamage;
+
     private static bool IsDamage(int kind) => kind is >= 0 and <= LastDamage;
 
     private static Decision DecideDamage(in Hit hit)
@@ -94,7 +98,8 @@ internal static class DamageJudge
 
         if (hit.Source is SourceRole.Me or SourceRole.MyPet)
         {
-            var kind = hit.IsTick ? NumberKind.DamageOverTime : quality switch
+            // ワイルドファイアの爆発は、継続ダメージと同じ処理の中で届くが、技のダメージの番号が付いている。
+            var kind = hit.IsTick && IsTickDamage(hit.Kind) ? NumberKind.DamageOverTime : quality switch
             {
                 DirectHit => NumberKind.Direct,
                 Critical => NumberKind.Critical,

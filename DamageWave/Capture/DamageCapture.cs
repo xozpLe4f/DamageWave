@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using Dalamud.Game.Gui.FlyText;
@@ -33,11 +34,16 @@ internal sealed unsafe class DamageCapture : IDisposable
     /// <summary>「対象なし」を表す番号。</summary>
     private const uint NoEntity = 0xE0000000;
 
+    /// <summary>1体の敵から読む、継続ダメージの効果の数の上限。</summary>
+    private const int MaxDots = 48;
+
     private readonly IPluginLog log;
     private readonly IFlyTextGui flyText;
     private readonly Stopwatch clock;
     private readonly CaptureLog records;
     private readonly Settings settings;
+    private readonly HashSet<uint> dotStatuses;
+    private readonly DotEstimate estimate = new();
     private readonly Hook<StatusManager.Delegates.ProcessHotDot> tickHook;
     private readonly Hook<BattleLog.Delegates.AddToScreenLogWithScreenLogKind> requestHook;
     private readonly Hook<ScreenLog.Delegates.AddScreenLogEntry> entryHook;
@@ -73,13 +79,14 @@ internal sealed unsafe class DamageCapture : IDisposable
         public bool HandledMp;
     }
 
-    public DamageCapture(IGameInteropProvider interop, IFlyTextGui flyText, IPluginLog log, Stopwatch clock, CaptureLog records, Settings settings)
+    public DamageCapture(IGameInteropProvider interop, IFlyTextGui flyText, IPluginLog log, Stopwatch clock, CaptureLog records, Settings settings, HashSet<uint> dotStatuses)
     {
         this.flyText = flyText;
         this.log = log;
         this.clock = clock;
         this.records = records;
         this.settings = settings;
+        this.dotStatuses = dotStatuses;
 
         var tickAddress = StatusManager.Addresses.ProcessHotDot.Value;
         var requestAddress = BattleLog.Addresses.AddToScreenLogWithScreenLogKind.Value;
@@ -195,6 +202,7 @@ internal sealed unsafe class DamageCapture : IDisposable
             tick.Active ? TickSource(me, target, entry->TargetRelation) : HitSource(me, entry->SourceRelation),
             TargetOf(me, target, entry->TargetRelation));
 
+        var parts = SplitTick(me, target, ref hit);
         var decision = DisplayRule.Apply(DamageJudge.Decide(hit), settings);
         var replaced = Replacing && target != null && decision.Verdict switch
         {
@@ -202,6 +210,13 @@ internal sealed unsafe class DamageCapture : IDisposable
             Verdict.Hide => IsDrawing(),
             _ => false,
         };
+
+        // まとめて届いた継続ダメージのうち、自分の分を除いた残り。
+        if (replaced && parts.Others > 0)
+        {
+            var rest = DisplayRule.Apply(new Decision(Verdict.Show, NumberKind.Other), settings);
+            if (rest.Verdict == Verdict.Show) Enqueue(target, rest, parts.Others);
+        }
 
         records.Add(new CaptureRecord
         {
@@ -224,8 +239,62 @@ internal sealed unsafe class DamageCapture : IDisposable
             TargetNameplate = target != null ? target->NameplateOffset.Y : 0f,
             Order = order,
             Replaced = replaced,
+            Dots = parts.Dots,
+            OwnDots = parts.Own,
         });
         return replaced;
+    }
+
+    /// <summary>
+    /// 敵への継続ダメージは、全員分がまとめて1件で届き、付いてくる番号はその中の誰か1人でしかない。
+    /// そこで、敵に付いている効果を見て自分の分を推定し、hit を自分の分に書き換える。自分の分がなければ、ほかの人のものとする。
+    /// 効果から分からないとき(効果が見えない、地面に置いたもの)は、番号を信じて何も変えない。
+    /// </summary>
+    private (int Dots, int Own, uint Others) SplitTick(BattleChara* me, BattleChara* target, ref Hit hit)
+    {
+        if (!hit.IsTick || hit.Target != TargetRole.Enemy || hit.Value < 0 || !DamageJudge.IsTickDamage(hit.Kind) || me == null || target == null) return default;
+
+        Span<Dot> dots = stackalloc Dot[MaxDots];
+        var (count, own, named) = ReadDots(me, target, dots);
+
+        // 地面に置いた継続ダメージは、効果の番号付きで、1人分ずつ届く。
+        if (count == 0 || (tick.StatusId != 0 && !named)) return (count, own, 0);
+
+        var value = (uint)hit.Value;
+        var share = estimate.Share(dots[..count], value, me->Level);
+        if (own == 0)
+        {
+            hit = hit with { Source = SourceRole.Other };
+            return (count, own, 0);
+        }
+
+        hit = hit with { Source = SourceRole.Me, Value = (int)share };
+        return (count, own, value - share);
+    }
+
+    /// <summary>敵に付いている継続ダメージの効果を読む。Named は、今届いた分に付いている効果の番号が、その中にあるか。</summary>
+    private (int Count, int Own, bool Named) ReadDots(BattleChara* me, BattleChara* target, Span<Dot> found)
+    {
+        var (count, own, named) = (0, 0, false);
+        foreach (ref readonly var status in target->StatusManager.Status)
+        {
+            if (status.StatusId == 0 || count == found.Length || !dotStatuses.Contains(status.StatusId)) continue;
+            named |= status.StatusId == tick.StatusId;
+            var source = status.SourceObject.ObjectId;
+            var mine = IsMine(me, source);
+            if (mine) own++;
+            found[count++] = new Dot(mine ? 0 : source, status.StatusId, mine);
+        }
+
+        return (count, own, named);
+    }
+
+    private static bool IsMine(BattleChara* me, uint source)
+    {
+        if (source is 0 or NoEntity) return false;
+        if (source == me->EntityId) return true;
+        var owner = GameObjectManager.Instance()->Objects.GetObjectByEntityId(source);
+        return owner != null && RoleOf(me, owner, false) == SourceRole.MyPet;
     }
 
     private static TargetRole TargetOf(BattleChara* me, BattleChara* target, ScreenLogRelationKind relation)
@@ -290,8 +359,14 @@ internal sealed unsafe class DamageCapture : IDisposable
         // 1回の依頼で複数届いたときは、2件目からは止めるだけにして、二重に出さない。
         var isMp = decision.Number == NumberKind.MpHeal;
         if (isMp ? current.HandledMp : current.Handled) return true;
-        if (!IsDrawing()) return false;
+        if (!IsDrawing() || !Enqueue(target, decision, value)) return false;
+        if (isMp) current.HandledMp = true;
+        else current.Handled = true;
+        return true;
+    }
 
+    private bool Enqueue(BattleChara* target, in Decision decision, uint value)
+    {
         // Height は見た目の高さと合わないので、名前が出る高さを頭の位置とみなす。
         var head = target->NameplateOffset.Y;
         if (!float.IsFinite(head) || head is <= 0f or > 60f) head = 2f;
@@ -303,8 +378,6 @@ internal sealed unsafe class DamageCapture : IDisposable
                 decision.Number, value, decision.Bangs, new Target(target->EntityId, target->ObjectIndex), target->Position, head);
         }
 
-        if (isMp) current.HandledMp = true;
-        else current.Handled = true;
         return true;
     }
 
