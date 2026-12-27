@@ -39,6 +39,7 @@ internal sealed class NumberRenderer : IDisposable
         atlas = new GlyphAtlas(textures, log, fontFolder, "glyphs");
         board.Limit = look.Limit;
         board.EnemyRaise = look.EnemyRaise;
+        board.LingerMs = LingerMs;
         cover = new UiCover(textures, scene, log);
         RequestAtlas();
     }
@@ -63,6 +64,9 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>再生速度を掛けた時刻。数字を出した時刻と経過時間は、すべてこれで測る。</summary>
     public double AnimationMs => clock.Ms;
 
+    /// <summary>動き終わった数字を余分に残す長さ。再生速度を変えても、選ばれた秒数だけ残るようにする。</summary>
+    public double LingerMs => look.Linger * 1000.0 * look.Speed;
+
     /// <summary>位置、表示数、描画にかかった時間の計測結果。</summary>
     public string Stats => $"{board.Stats} {cover.Stats} {cost}";
 
@@ -78,6 +82,7 @@ internal sealed class NumberRenderer : IDisposable
         look = value;
         board.Limit = value.Limit;
         board.EnemyRaise = value.EnemyRaise;
+        board.LingerMs = LingerMs;
         RequestAtlas();
     }
 
@@ -160,7 +165,8 @@ internal sealed class NumberRenderer : IDisposable
         number.Sparks = SparksOf(kind);
         number.Seed = sampleSeed;
         (number.CountFrom, number.Continued) = (from, from > 0);
-        if (keep) ageMs = MathF.Min(ageMs, Motion.KeepAtMs(number.MotionOn(current.Sheet)));
+        var over = ageMs - Motion.KeepAtMs(number.MotionOn(current.Sheet));
+        if (over > 0f) number.HeldMs = keep ? over : Math.Min(over, LingerMs);
         screenSink.Begin(drawList, current.Texture.Handle);
         LayNumber(screenSink, current.Sheet, number, ageMs);
     }
@@ -221,12 +227,14 @@ internal sealed class NumberRenderer : IDisposable
         }
     }
 
-    private void LayNumber(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
+    /// <summary>passed は出してからの時間。動きには、止めていた分を引いた時間を使う。</summary>
+    private void LayNumber(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float passed)
     {
+        var age = (float)(passed - number.HeldMs);
         switch (number.MotionOn(sheet))
         {
             case MotionStyle.Slam:
-                LaySlam(sink, sheet, number, age);
+                LaySlam(sink, sheet, number, age, passed);
                 return;
             case MotionStyle.Count:
                 LayCount(sink, sheet, number, age);
@@ -287,7 +295,7 @@ internal sealed class NumberRenderer : IDisposable
     }
 
     /// <summary>叩きつける数字。奥から、横の光の線、残像、強い光、いつもの光、本体、走る光、文字の輝き、火花の順に描く。</summary>
-    private void LaySlam(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age)
+    private void LaySlam(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, float passed)
     {
         var pose = Motion.Slam(age);
         var settled = age >= Motion.SlamSettleMs;
@@ -295,10 +303,10 @@ internal sealed class NumberRenderer : IDisposable
         if (look.Glow && number.TryPlaceStreak(sheet, pose, out var streak, out var line))
             sink.Add(GlyphSheet.StreakIndex(number.Kind), streak, line);
 
-        LaySparks(sink, sheet, number, age, effects, behind: true);
+        LaySparks(sink, sheet, number, passed, effects, behind: true);
         for (var i = 0; i < number.Length; i++)
         {
-            if (!number.TryPlaceEcho(sheet, i, pose, effects, out var sprite, out var place)) break;
+            if (!number.TryPlaceEcho(sheet, i, passed, pose, effects, out var sprite, out var place)) break;
             sink.Add(number.SpriteIndex(i, GlyphLayer.SlamEcho), sprite, place);
         }
 
@@ -311,12 +319,12 @@ internal sealed class NumberRenderer : IDisposable
         LaySlamGlyphs(sink, sheet, number, pose, settled ? GlyphLayer.Body : GlyphLayer.SlamBody);
         if (effects.Shine > 0f)
         {
-            if (look.Glow) LayShine(sink, sheet, number, age, pose, effects, GlyphLayer.ShineGlow);
-            LayShine(sink, sheet, number, age, pose, effects, GlyphLayer.LandingFlash);
+            if (look.Glow) LayShine(sink, sheet, number, passed, pose, effects, GlyphLayer.ShineGlow);
+            LayShine(sink, sheet, number, passed, pose, effects, GlyphLayer.LandingFlash);
         }
 
         LaySlamGlyphs(sink, sheet, number, pose, GlyphLayer.SlamFlash);
-        LaySparks(sink, sheet, number, age, effects, behind: false);
+        LaySparks(sink, sheet, number, passed, effects, behind: false);
     }
 
     private void LaySparks(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, in SlamEffects effects, bool behind)

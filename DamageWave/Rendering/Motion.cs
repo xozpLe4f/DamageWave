@@ -9,9 +9,8 @@ internal readonly record struct GlyphPose(float Height, float Alpha);
 /// <summary>
 /// 叩きつけている数字全体の状態。長さは文字サイズに対する比で、下と右が正。
 /// Flash は文字そのものの輝き、Strong は外側へ広がる光、Streak は横に走る光の線の強さ。
-/// Echo は残像の濃さで、出ていなければ 0。EchoStep は、残像の広がりがどこまで進んだか(0から1)。
 /// </summary>
-internal readonly record struct SlamPose(float Scale, float Alpha, float Flash, float Strong, Vector2 Shake, Vector2 StreakScale, float Streak, float Echo, float EchoStep);
+internal readonly record struct SlamPose(float Scale, float Alpha, float Flash, float Strong, Vector2 Shake, Vector2 StreakScale, float Streak);
 
 /// <summary>カウントアップの状態。Value は今見せる値、Settled は値が揃ったか、Light は揃ったときの光の強さ(0〜1)。</summary>
 internal readonly record struct CountPose(uint Value, bool Settled, float Alpha, float Height, float Light);
@@ -53,9 +52,6 @@ internal static class Motion
     private const float FlashToMs = 360f;
     private const float StrongToMs = 500f;
     private const float StreakToMs = 400f;
-
-    // 仕様書の値では出た直後に薄くなり、物足りなかったので、消え際を遅らせてある。
-    private const float EchoToMs = 520f;
 
     /// <summary>数字を出してから、火花の大半が消えるまでの時間。</summary>
     public const float SparkLifeMs = 460f;
@@ -151,9 +147,18 @@ internal static class Motion
             ageMs < SlamHitMs ? 0.7f + (0.3f * Ease(ageMs / SlamHitMs)) : 1f - EaseOut(Progress(ageMs, SlamHitMs, StrongToMs)),
             Shake(ageMs),
             new Vector2(float.Lerp(1f, 0.55f, streak), float.Lerp(0.30f, 1f, streak)),
-            streak,
-            ageMs < SlamHitMs ? 0f : 1f - Progress(ageMs, SlamHitMs, EchoToMs),
-            Sample(EchoTable, Progress(ageMs, SlamHitMs, EchoToMs)));
+            streak);
+    }
+
+    /// <summary>
+    /// 叩きつけの残像の濃さ(1から0)と、広がりがどこまで進んだか(0から1)。lastMs は、ぶつかってから消えるまでの長さ。
+    /// 濃いままで広がり、終わりに近づくほど早く薄くなる。
+    /// </summary>
+    public static (float Strength, float Step) Echo(float ageMs, float lastMs)
+    {
+        if (ageMs < SlamHitMs || ageMs >= SlamHitMs + lastMs) return default;
+        var passed = (ageMs - SlamHitMs) / lastMs;
+        return (1f - (passed * passed), Sample(EchoTable, passed));
     }
 
     /// <summary>

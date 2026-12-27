@@ -61,6 +61,9 @@ internal sealed class NumberBoard
     /// </summary>
     public float EnemyRaise { get; set; }
 
+    /// <summary>動き終わった数字を、消え始めるまで余分に残す長さ。再生速度を掛けた時計で測る。控えめな数字と、継続ダメージの合計には使わない。</summary>
+    public double LingerMs { get; set; }
+
     public Span<LiveNumber> Numbers => numbers;
 
     public bool IsEmpty
@@ -207,9 +210,8 @@ internal sealed class NumberBoard
         {
             if (!number.Active) continue;
 
-            // 残しておく数字は、止まったところで時間を進めない。
-            if (number.KeepUntilMs > realMs) number.StartMs = Math.Max(number.StartMs, nowMs - Motion.KeepAtMs(number.MotionIn(motions)));
-            if (nowMs - number.StartMs >= number.LifeMs(motions))
+            Hold(ref number, nowMs, realMs, motions);
+            if (nowMs - number.StartMs - number.HeldMs >= number.LifeMs(motions))
             {
                 number.Active = false;
                 continue;
@@ -244,6 +246,16 @@ internal sealed class NumberBoard
         }
 
         drift.Remember(scene, numbers);
+    }
+
+    /// <summary>残しておく数字は、動き終わったところで時間を止める。</summary>
+    private void Hold(ref LiveNumber number, double nowMs, double realMs, in KindMotions motions)
+    {
+        var over = nowMs - number.StartMs - Motion.KeepAtMs(number.MotionIn(motions));
+        if (over <= number.HeldMs) return;
+        var linger = number.IsTotal || NumberStyle.Of(number.Kind).AtBody ? 0 : LingerMs;
+        var longest = number.KeepUntilMs > realMs ? over : Math.Max(number.HeldMs, linger);
+        number.HeldMs = Math.Min(over, longest);
     }
 
     /// <summary>位置を決めてから画面に出るまでの間に、カメラがどれだけ動いたかを測る。画面に出る直前に呼ぶ。</summary>

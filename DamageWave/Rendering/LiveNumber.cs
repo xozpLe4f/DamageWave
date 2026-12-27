@@ -90,6 +90,9 @@ internal struct LiveNumber
     /// <summary>この時刻(再生速度を掛けない実時間)までは、動き終わっても消さずに止めておく。</summary>
     public double KeepUntilMs;
 
+    /// <summary>動き終わったところで、時間を止めていた長さ。残像などのエフェクトは止めないので、動きの時刻だけから引く。</summary>
+    public double HeldMs;
+
     /// <summary>左右の中央からずらす長さ。カウントアップの途中で、まだ出していない「!」の場所を空けるのに使う。</summary>
     private float shift;
     private GlyphRow glyphs;
@@ -322,16 +325,17 @@ internal struct LiveNumber
         return new Placement(Position + (spot * px) + (sprite.Offset * scale), new Vector2(scale), alpha);
     }
 
-    /// <summary>叩きつけの残像の、index 番目の文字。描くものがなければ false。</summary>
-    public readonly bool TryPlaceEcho(GlyphSheet sheet, int index, in SlamPose pose, in SlamEffects effects, out Sprite sprite, out Placement place)
+    /// <summary>叩きつけの残像の、index 番目の文字。ageMs は、止めていた分を引かない時間。描くものがなければ false。</summary>
+    public readonly bool TryPlaceEcho(GlyphSheet sheet, int index, float ageMs, in SlamPose pose, in SlamEffects effects, out Sprite sprite, out Placement place)
     {
         place = default;
         sprite = sheet.Get(Kind, glyphs[index], GlyphLayer.SlamEcho);
-        var alpha = EchoAlpha * effects.Echo * pose.Echo;
+        var (strength, step) = Motion.Echo(ageMs, effects.EchoMs);
+        var alpha = EchoAlpha * effects.Echo * strength;
         if (sprite.IsEmpty || alpha <= 0f) return false;
 
         var px = sheet.Sizes.PxOf(Kind);
-        var zoom = float.Lerp(1f, effects.EchoSpread, pose.EchoStep);
+        var zoom = float.Lerp(1f, effects.EchoSpread, step);
         place = Enlarged(sprite, Slot(index).Center, zoom, pose.Shake, GlyphRasterizer.DetailOf(GlyphLayer.SlamEcho, px), px, alpha);
         return true;
     }
