@@ -229,7 +229,7 @@ internal sealed class SettingsView
     {
         ui.Fill(Side, Head, Main, StageHeight, Theme.Shade, alpha: Theme.StageShade);
         var now = renderer.AnimationMs;
-        if (now - shownMs is < 0 or >= LoopMs)
+        if (now - shownMs < 0 || now - shownMs >= LoopMs + renderer.LingerMs)
         {
             shownMs = now;
             seed++;
@@ -394,7 +394,7 @@ internal sealed class SettingsView
         const float right = Left + 518f;
         ui.Fill(right, y - 22f, 190f, 1f, Theme.Line);
         Toggle("totals", "蓄積表示", right, y, settings.DamageOverTimeTotals, on => settings.DamageOverTimeTotals = on);
-        ui.Paragraph(right, y + 28f, 190f, "同じ敵への継続ダメージを足し、合計を出し続けます。", Theme.Sub);
+        ui.Paragraph(right, y + 28f, 190f, "同じ敵への継続ダメージの合計を出します。ほかの人の分と混ざっている間は推定です。", Theme.Sub);
     }
 
     private void DrawPop(float y)
@@ -416,6 +416,13 @@ internal sealed class SettingsView
         ui.Enabled = effects.Echo;
         Slide("echo.strength", "濃さ", Left, y + 31f, 190f, effects.EchoStrength, EffectSettings.MinStrength, 100, "%", value => effects.EchoStrength = value);
         Slide("echo.spread", "広がり", Left, y + 79f, 190f, effects.EchoSpread, EffectSettings.MinEchoSpread, EffectSettings.MaxEchoSpread, "%", value => effects.EchoSpread = value);
+        var echoTime = effects.EchoTime / 1000f;
+        if (ui.Slider("echo.time", "消えるまでの時間", Left, y + 127f, 190f, ref echoTime, EffectSettings.MinEchoTime / 1000f, EffectSettings.MaxEchoTime / 1000f, 0.05f, FormattableString.Invariant($"{echoTime:0.00} 秒"), out _))
+        {
+            effects.EchoTime = (int)MathF.Round(echoTime * 1000f);
+            Commit();
+        }
+
         ui.Enabled = true;
 
         Toggle("sparks", "火花", middle, y, effects.Sparks, on => effects.Sparks = on);
@@ -553,18 +560,25 @@ internal sealed class SettingsView
             Commit();
         }
 
-        Slide("bounce", "跳ねる高さ", Left, top + 132f, width, (int)MathF.Round(settings.Bounce * 100f), 0, (int)(Settings.MaxBounce * 100f), "%", value => settings.Bounce = value / 100f);
+        var linger = settings.Linger;
+        if (ui.Slider("linger", "消えるまでの時間", Left, top + 132f, width, ref linger, 0f, Settings.MaxLinger, 0.1f, linger < 0.05f ? "標準" : FormattableString.Invariant($"標準 + {linger:0.0} 秒"), out _))
+        {
+            settings.Linger = MathF.Round(linger, 1);
+            Commit(replay: true);
+        }
+
+        Slide("bounce", "跳ねる高さ", Left, top + 184f, width, (int)MathF.Round(settings.Bounce * 100f), 0, (int)(Settings.MaxBounce * 100f), "%", value => settings.Bounce = value / 100f);
 
         var height = (float)settings.EnemyHeight;
-        if (ui.Slider("height", "敵の上に出る数字の高さ", Left, top + 184f, width, ref height, Settings.MinEnemyHeight, Settings.MaxEnemyHeight, 1f, $"{height:+0;-0;0} %", out _))
+        if (ui.Slider("height", "敵の上に出る数字の高さ", Left, top + 236f, width, ref height, Settings.MinEnemyHeight, Settings.MaxEnemyHeight, 1f, $"{height:+0;-0;0} %", out _))
         {
             settings.EnemyHeight = (int)height;
             Commit();
         }
 
-        ui.Text(Left, top + 230f, "0 % が敵の頭の上、-100 % が足元です。", Theme.Sub, UiFont.Small);
-        ui.Text(Left, top + 249f, "大きな敵ほど大きく動きます。", Theme.Sub, UiFont.Small);
-        Slide("limit", "同時に表示する数の上限", Left, top + 286f, width, settings.Limit, Settings.MinLimit, Settings.MaxLimit, "個", value => settings.Limit = value);
+        ui.Text(Left, top + 280f, "0 % が敵の頭の上、-100 % が足元です。", Theme.Sub, UiFont.Small);
+        ui.Text(Left, top + 298f, "大きな敵ほど大きく動きます。", Theme.Sub, UiFont.Small);
+        Slide("limit", "同時に表示する数の上限", Left, top + 334f, width, settings.Limit, Settings.MinLimit, Settings.MaxLimit, "個", value => settings.Limit = value);
 
         Toggle("glow", "数字のまわりを光らせる", right, top + 36f, settings.Glow, on => settings.Glow = on);
         Toggle("marks", "クリティカルに「!」「!!」を付ける", right, top + 78f, settings.Marks, on => settings.Marks = on);
