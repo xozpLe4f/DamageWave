@@ -50,7 +50,7 @@ internal sealed class TestDisplay(NumberRenderer renderer)
         // 繰り返しの間隔にも再生速度が効くので、遅くしても前の数字と重ならない。
         var nowMs = renderer.AnimationMs;
         if (Mode == TestMode.Off || !renderer.Ready || nowMs < nextMs) return;
-        nextMs = nowMs + LoopMs;
+        nextMs = nowMs + LoopMs + renderer.LingerMs;
 
         var center = screenPosition + (screenSize * new Vector2(0.5f, 0.4f));
         if (Mode == TestMode.Single)

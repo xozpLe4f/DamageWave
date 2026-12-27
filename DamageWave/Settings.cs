@@ -38,6 +38,7 @@ public sealed class Settings : IPluginConfiguration
     public const float MinSpeed = 0.5f;
     public const float MaxSpeed = 2.0f;
     public const float MaxBounce = 1.5f;
+    public const float MaxLinger = 3f;
     public const int MinEnemyHeight = -100;
     public const int MaxEnemyHeight = 50;
     public const int MinLimit = 5;
@@ -91,6 +92,9 @@ public sealed class Settings : IPluginConfiguration
     public int DamageOverTimeScale { get; set; } = 100;
 
     public float Speed { get; set; } = 1f;
+
+    /// <summary>動き終わった数字を、消え始めるまで余分に残す秒数。</summary>
+    public float Linger { get; set; }
 
     /// <summary>跳ねる高さの倍率。</summary>
     public float Bounce { get; set; } = 1f;
@@ -379,7 +383,7 @@ public sealed class Settings : IPluginConfiguration
 
     internal GlyphSizes Sizes => new(Size, NormalScale / 100f, DirectScale / 100f, CriticalScale / 100f, CriticalDirectScale / 100f, DamageOverTime: DamageOverTimeScale / 100f);
 
-    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette, DamageOverTimeTotals);
+    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette, DamageOverTimeTotals, Linger);
 
     /// <summary>見た目と種類ごとの扱いを初期値に戻す。置き換えのオンとオフは変えない。</summary>
     internal void Reset() => CopyFrom(new Settings { Enabled = Enabled });
@@ -413,6 +417,7 @@ public sealed class Settings : IPluginConfiguration
 
         Speed = float.IsFinite(Speed) ? Math.Clamp(Speed, MinSpeed, MaxSpeed) : initial.Speed;
         Bounce = float.IsFinite(Bounce) ? Math.Clamp(Bounce, 0f, MaxBounce) : initial.Bounce;
+        Linger = float.IsFinite(Linger) ? Math.Clamp(Linger, 0f, MaxLinger) : initial.Linger;
         EnemyHeight = Math.Clamp(EnemyHeight, MinEnemyHeight, MaxEnemyHeight);
         Limit = Math.Clamp(Limit, MinLimit, MaxLimit);
         NormalColor &= 0xFFFFFF;
@@ -438,6 +443,7 @@ public sealed class Settings : IPluginConfiguration
         DamageOverTimeTotals = other.DamageOverTimeTotals;
         Speed = other.Speed;
         Bounce = other.Bounce;
+        Linger = other.Linger;
         EnemyHeight = other.EnemyHeight;
         Glow = other.Glow;
         foreach (var kind in AttackKinds)

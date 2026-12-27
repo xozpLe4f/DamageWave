@@ -57,6 +57,7 @@ public sealed class Plugin : IDalamudPlugin
         ITextureReadbackProvider readback,
         IFramework framework,
         INativeOverlayProvider overlay,
+        IDataManager data,
         IPluginLog log)
     {
         this.pluginInterface = pluginInterface;
@@ -92,7 +93,7 @@ public sealed class Plugin : IDalamudPlugin
         // 準備の途中で失敗しても割り込みが残らないよう、最後に始める。
         try
         {
-            capture = new DamageCapture(interop, flyText, log, clock, records, settings);
+            capture = new DamageCapture(interop, flyText, log, clock, records, settings, DotStatuses.Load(data, log));
         }
         catch (Exception ex)
         {
