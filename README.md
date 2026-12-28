@@ -14,9 +14,6 @@ FF14標準のダメージと回復の数字を、動きのある数字に置き�
 ## 使う前に読んでください
 
 - **FF14の利用規約は、外部ツールの使用を禁止しています。** 見た目だけを変えるプラグインでも、アカウント停止などの処分を受ける可能性があります。自己責任でお使いください。
-- 非公式のプラグインです。スクウェア・エニックスとも、Dalamudの開発者とも関係ありません。
-- 動作を確かめたPCは1台だけです。環境によっては、正しく動かないことがあります。
-- 設定画面とチャットの文面は、日本語だけです。
 
 ## 必要なもの
 
@@ -175,24 +172,3 @@ FF14標準のダメージと回復の数字を、動きのある数字に置き�
 ```
 
 記録に入るのは、ダメージと回復の数値、技と効果の番号、敵に付いている継続ダメージの数、画面の部品の名前と位置、このプラグインの動作の状態です。キャラクターの名前と画面の画像は入りません。このファイルが勝手に送られることもありません。
-
-## 通信について
-
-DamageWaveには、通信する処理を入れていません。導入と更新のときのダウンロードは、Dalamudが行います。
-
-## ソースコードからのビルド
-
-.NET 10 SDKと、XIVLauncherで一度起動したDalamudが必要です。
-
-```
-dotnet build DamageWave/DamageWave.csproj -c Release
-```
-
-## ライセンス
-
-- プログラム: [GNU Affero General Public License v3.0](LICENSE)。無保証です。
-- 角ばった文字: [Zen Dots](https://github.com/googlefonts/zen-dots)(Copyright 2021 The Dots Project Authors)。[SIL Open Font License 1.1](DamageWave/Assets/OFL.txt) に従って同梱しています。「0」は、書体の「O」の形を加工して描いています。
-- 丸文字: Maru Damage(Copyright 2026 xozpLe4f)。[SIL Open Font License 1.1](DamageWave/Assets/MaruDamage-OFL.txt) で公開しています。
-- ドット: [Press Start 2P](https://github.com/google/fonts/tree/main/ofl/pressstart2p)(Copyright 2012 The Press Start 2P Project Authors)。[SIL Open Font License 1.1](DamageWave/Assets/OFL-PressStart2P.txt) に従って同梱しています。
-- 石碑: [Cinzel](https://github.com/NDISCOVER/Cinzel)(Copyright 2020 The Cinzel Project Authors)。[SIL Open Font License 1.1](DamageWave/Assets/OFL-Cinzel.txt) に従って同梱しています。
-- 魔導書: [New Rocker](https://github.com/google/fonts/tree/main/ofl/newrocker)(Copyright (c) 2011, Pablo Impallari, Brenda Gallo, Rodrigo Fuenzalida)。[SIL Open Font License 1.1](DamageWave/Assets/OFL-NewRocker.txt) に従って同梱しています。
