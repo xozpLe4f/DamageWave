@@ -22,7 +22,6 @@ internal sealed class SettingsView
     private const float Left = Side + 24f;
     private const float Right = Width - 24f;
     private const float Inner = Right - Left;
-    private const float Radius = 14f;
 
     /// <summary>並べる小さな数字の、文字の大きさ。</summary>
     private const float SamplePx = 20f;
@@ -131,10 +130,12 @@ internal sealed class SettingsView
         CloseRequested = false;
         samples.Prepare(SamplePx * scale, settings.Palette, settings.Face);
         ui.Begin(topLeft, scale);
-        ui.Accent = Theme.AccentFrom(page == Page.Attack ? StyleOf(kind).Middle : Theme.DefaultAccent);
+        ui.Accent = Theme.Pick;
 
         DrawHead();
         DrawSide();
+        ui.Fill(0f, Head - 1f, Width, 1f, Theme.Line);
+        ui.Fill(Side - 1f, Head, 1f, Height - Head, Theme.Line);
         switch (page)
         {
             case Page.Attack: DrawAttack(); break;
@@ -143,6 +144,7 @@ internal sealed class SettingsView
             default: DrawMethod(); break;
         }
 
+        ui.Frame(0f, 0f, Width, Height, Theme.Line, Theme.WindowCorner, 1f);
         if (unsaved && !ImGui.IsAnyItemActive()) Save();
     }
 
@@ -153,7 +155,7 @@ internal sealed class SettingsView
     private void DrawHead()
     {
         const string label = "数字を置き換える";
-        ui.Fill(0f, 0f, Width, Head, Theme.Side, Radius, ImDrawFlags.RoundCornersTop);
+        ui.Fill(0f, 0f, Width, Head, Theme.Side, Theme.WindowCorner, ImDrawFlags.RoundCornersTop);
         ui.Text(24f, Head / 2f, "DamageWave", Theme.Text, UiFont.Brand);
 
         var close = Width - 48f;
@@ -166,7 +168,7 @@ internal sealed class SettingsView
         }
 
         if (ui.Press("close", close, 11f, 34f, 34f, out var hovered)) CloseRequested = true;
-        if (hovered) ui.Fill(close, 11f, 34f, 34f, Theme.Hover, 8f);
+        if (hovered) ui.Fill(close, 11f, 34f, 34f, Theme.Hover, Theme.Corner);
         var cross = hovered ? Theme.Text : Theme.Sub;
         ui.Stroke(close + 12f, 23f, close + 22f, 33f, cross, 2f);
         ui.Stroke(close + 22f, 23f, close + 12f, 33f, cross, 2f);
@@ -193,14 +195,14 @@ internal sealed class SettingsView
 
     private void DrawSide()
     {
-        ui.Fill(0f, Head, Side, Height - Head, Theme.Side, Radius, ImDrawFlags.RoundCornersBottomLeft);
+        ui.Fill(0f, Head, Side, Height - Head, Theme.Side, Theme.WindowCorner, ImDrawFlags.RoundCornersBottomLeft);
         for (var i = 0; i < Pages.Length; i++)
         {
             var (target, label) = Pages[i];
             var top = 64f + (i * 46f);
             var here = target == page;
             var pressed = ui.Press($"page.{i}", 12f, top, 160f, 42f, out var hovered);
-            if (here) ui.Fill(12f, top, 160f, 42f, Theme.Raise, 8f);
+            if (here) ui.Fill(0f, top, Side, 42f, Theme.Raise);
             ui.Text(24f, top + 21f, label, here || hovered ? Theme.Text : Theme.Sub);
             if (!pressed || here) continue;
             page = target;
@@ -250,7 +252,7 @@ internal sealed class SettingsView
         ui.List.PopClipRect();
     }
 
-    private void DrawSurface(float top) => ui.Fill(Side, top, Main, Height - top, Theme.Surface, Radius, ImDrawFlags.RoundCornersBottomRight);
+    private void DrawSurface(float top) => ui.Fill(Side, top, Main, Height - top, Theme.Surface, Theme.WindowCorner, ImDrawFlags.RoundCornersBottomRight);
 
     // ------------------------------------------------------------------
     // 自分の攻撃
@@ -337,8 +339,8 @@ internal sealed class SettingsView
         var current = StyleOf(kind).Middle;
         if (ui.Press("color", x, top, width, height, out var hovered)) ImGui.OpenPopup("color.picker");
         ui.Text(x, y, "色", Theme.Sub, UiFont.Small);
-        ui.Fill(x, top, width, height, current, 6f);
-        ui.Frame(x, top, width, height, hovered ? Theme.Text : Theme.Line, 6f, 2f);
+        ui.Fill(x, top, width, height, current, Theme.Corner);
+        ui.Frame(x, top, width, height, hovered ? Theme.Text : Theme.Line, Theme.Corner, 2f);
 
         ui.Enabled = settings.HasColor(kind);
         if (ui.Link("color.reset", kind == NumberKind.DamageOverTime ? "通常と同じ" : "既定に戻す", x + width + 10f, middle))
@@ -479,7 +481,7 @@ internal sealed class SettingsView
                 var all = i == others.Length;
                 var top = edge + (i * row);
                 var pressed = ui.Press($"copy.{i}", edge, top, width - (edge * 2f), row, out var hovered);
-                if (hovered) ui.Fill(edge, top, width - (edge * 2f), row, Theme.Hover, 6f);
+                if (hovered) ui.Fill(edge, top, width - (edge * 2f), row, Theme.Hover, Theme.Corner);
                 ui.Text(edge + 12f, top + (row / 2f), all ? $"{others.Length}つすべて" : NameOf(others[i]), Theme.Text);
                 if (!pressed) continue;
                 foreach (var to in all ? others : [others[i]]) settings.CopyMotion(kind, to);
@@ -511,10 +513,11 @@ internal sealed class SettingsView
             var (target, label, note) = Kinds[i];
             var top = first + (i * row);
             ui.Fill(Left, top, Inner, 1f, Theme.Line);
-            ui.Fill(Left, top + 10f, 128f, 38f, Theme.Plate, 8f);
+            ui.Fill(Left, top + 10f, 128f, 38f, Theme.Plate, Theme.Corner);
             DrawSample(target, Left + 64f, top + 29f, 110f);
             ui.Text(Left + 146f, top + (note is null ? 29f : 20f), label, Theme.Text);
             if (note is not null) ui.Text(Left + 146f, top + 40f, note, Theme.Sub, UiFont.Small);
+            ui.Accent = settings.ModeOf(target) == DisplayMode.Replace ? Theme.Usual : Theme.Pick;
             if (ui.Choose($"mode.{i}", AllModeNames, Right - 330f, top + 11f, 330f, Array.IndexOf(AllModes, settings.ModeOf(target)), 3, 30f, UiFont.Small) is not { } mode) continue;
             settings.SetMode(target, AllModes[mode]);
             Commit();
@@ -523,6 +526,7 @@ internal sealed class SettingsView
         var last = first + (Kinds.Length * row);
         ui.Fill(Left, last, Inner, 1f, Theme.Line);
         ui.Text(Left + 146f, last + 29f, "他人が他人にかけた回復", Theme.Text);
+        ui.Accent = settings.OthersHeal == DisplayMode.Hidden ? Theme.Usual : Theme.Pick;
         if (ui.Choose("mode.others", WithoutReplaceNames, Right - 330f, last + 11f, 330f, Array.IndexOf(WithoutReplace, settings.OthersHeal), 2, 30f, UiFont.Small) is { } others)
         {
             settings.OthersHeal = WithoutReplace[others];
@@ -602,10 +606,11 @@ internal sealed class SettingsView
             var top = y + 18f + (row * (height + gap));
             var here = settings.Face == face;
             var pressed = ui.Press($"face.{face}", left, top, width, height, out var hovered);
-            ui.Fill(left, top, width, plate, Theme.Plate, 10f, ImDrawFlags.RoundCornersTop);
+            ui.Fill(left, top, width, plate, Theme.Plate, Theme.Corner, ImDrawFlags.RoundCornersTop);
             DrawSample(face, kind, left + (width / 2f), top + (plate / 2f), width - 24f);
-            ui.TextCenter(left + (width / 2f), top + plate + ((height - plate) / 2f), FaceNames[(int)face], here || hovered ? Theme.Text : Theme.Sub, UiFont.Small);
-            ui.Frame(left, top, width, height, here ? ui.Accent : hovered ? Theme.Hover : Theme.Line, 10f, 2f);
+            if (here) ui.Fill(left, top + plate, width, height - plate, ui.Accent);
+            ui.TextCenter(left + (width / 2f), top + plate + ((height - plate) / 2f), FaceNames[(int)face], here ? Theme.On(ui.Accent) : hovered ? Theme.Text : Theme.Sub, UiFont.Small);
+            ui.Frame(left, top, width, height, here ? ui.Accent : hovered ? Theme.Hover : Theme.Line, Theme.Corner, 1f);
             if (!pressed || here) continue;
             settings.Face = face;
             Commit(replay: true);
@@ -654,7 +659,7 @@ internal sealed class SettingsView
     {
         var here = settings.Method == method;
         var pressed = ui.Press($"method.{method}", Left, top, Inner, height, out var hovered);
-        ui.Frame(Left, top, Inner, height, here ? ui.Accent : hovered ? Theme.Hover : Theme.Line, 10f, 2f);
+        ui.Frame(Left, top, Inner, height, here ? ui.Accent : hovered ? Theme.Hover : Theme.Line, Theme.Corner, 1f);
         ui.Circle(Left + 28f, top + 28f, 10f, here ? ui.Accent : Theme.Sub);
         ui.Circle(Left + 28f, top + 28f, here ? 4f : 8f, Theme.Surface);
         ui.Text(Left + 48f, top + 28f, label, Theme.Text);
@@ -674,7 +679,7 @@ internal sealed class SettingsView
 
             var isNumber = order[i] == "数字";
             var width = ui.Measure(order[i], UiFont.Small) + 20f;
-            ui.Fill(x, y - 14f, width, 28f, isNumber ? ui.Accent : Theme.Raise, 6f);
+            ui.Fill(x, y - 14f, width, 28f, isNumber ? ui.Accent : Theme.Raise, Theme.Corner);
             ui.Text(x + 10f, y, order[i], isNumber ? Theme.On(ui.Accent) : Theme.Sub, UiFont.Small);
             x += width;
         }
@@ -730,10 +735,10 @@ internal sealed class SettingsView
 
     private void PushPopupStyle()
     {
-        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 10f * ui.Scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, Theme.Corner * ui.Scale);
         ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f * ui.Scale));
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f * ui.Scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, Theme.Corner * ui.Scale);
         ImGui.PushStyleColor(ImGuiCol.PopupBg, Vector(Theme.Raise));
         ImGui.PushStyleColor(ImGuiCol.Border, Vector(Theme.Line));
         ImGui.PushStyleColor(ImGuiCol.FrameBg, Vector(Theme.Surface));
