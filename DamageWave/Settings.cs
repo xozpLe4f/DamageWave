@@ -118,7 +118,7 @@ public sealed class Settings : IPluginConfiguration
     /// <summary>継続ダメージを敵ごとに足していき、合計を次の分が届くまで残すか。</summary>
     public bool DamageOverTimeTotals { get; set; }
 
-    /// <summary>叩きつけに足すエフェクト。自分の攻撃の種類ごとに選ぶ。</summary>
+    /// <summary>数字に足すエフェクト。自分の攻撃の種類ごとに選ぶ。</summary>
     public EffectSettings NormalEffects { get; set; } = new();
 
     public EffectSettings DirectEffects { get; set; } = new();
@@ -244,9 +244,9 @@ public sealed class Settings : IPluginConfiguration
         }
     }
 
-    internal KindEffects Effects => new(NormalEffects.ToEffects(), DirectEffects.ToEffects(), CriticalEffects.ToEffects(), CriticalDirectEffects.ToEffects(), DamageOverTimeEffects.ToEffects());
+    internal KindEffects Effects => new(NormalEffects.ToEffects(NormalMotion), DirectEffects.ToEffects(DirectMotion), CriticalEffects.ToEffects(CriticalMotion), CriticalDirectEffects.ToEffects(CriticalDirectMotion), DamageOverTimeEffects.ToEffects(DamageOverTimeMotion));
 
-    /// <summary>自分の攻撃の種類の、叩きつけのエフェクト。</summary>
+    /// <summary>自分の攻撃の種類の、数字に足すエフェクト。</summary>
     internal EffectSettings EffectsOf(NumberKind kind) => kind switch
     {
         NumberKind.Normal => NormalEffects,
