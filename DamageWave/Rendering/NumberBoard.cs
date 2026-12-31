@@ -64,6 +64,9 @@ internal sealed class NumberBoard
     /// <summary>動き終わった数字を、消え始めるまで余分に残す長さ。再生速度を掛けた時計で測る。控えめな数字と、継続ダメージの合計には使わない。</summary>
     public double LingerMs { get; set; }
 
+    /// <summary>種類ごとのエフェクト。数字が消えたあとも、残像が消えるまでは一覧から外さない。</summary>
+    public KindEffects Effects { get; set; }
+
     public Span<LiveNumber> Numbers => numbers;
 
     public bool IsEmpty
@@ -211,7 +214,8 @@ internal sealed class NumberBoard
             if (!number.Active) continue;
 
             Hold(ref number, nowMs, realMs, motions);
-            if (nowMs - number.StartMs - number.HeldMs >= number.LifeMs(motions))
+            var passed = nowMs - number.StartMs;
+            if (passed - number.HeldMs >= number.LifeMs(motions) && passed >= number.EchoEndMs(motions, Effects.Of(number.Kind)))
             {
                 number.Active = false;
                 continue;

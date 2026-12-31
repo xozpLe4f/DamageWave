@@ -43,6 +43,10 @@ internal struct LiveNumber
     /// <summary>残像のいちばん濃いときの不透明度。</summary>
     private const float EchoAlpha = 0.95f;
 
+    /// <summary>1文字ずつ広がる残像の、広がりと濃さ(数字全体で広がる残像に対する比)。隣の文字に重なりすぎないよう、控えめにする。</summary>
+    private const float DigitEchoSpread = 0.75f;
+    private const float DigitEchoAlpha = 0.85f;
+
     public bool Active;
     public NumberKind Kind;
     public double StartMs;
@@ -121,8 +125,21 @@ internal struct LiveNumber
     /// <summary>跳ねる高さと光まで含めた、数字が描かれうる範囲。</summary>
     public readonly ScreenRect Bounds(GlyphSheet sheet, float bounce = 1f, SlamEffects effects = default)
     {
-        var px = sheet.Sizes.PxOf(Kind);
         var motion = MotionOn(sheet);
+        var bounds = MovingBounds(sheet, motion, bounce, effects);
+        if (motion == MotionStyle.Slam || effects.Echo <= 0f) return bounds;
+
+        // 広がりきった残像。1文字ずつ広がるときは、端の文字の分だけ外へ出る。
+        var middle = Position - new Vector2(0f, Middle * sheet.Sizes.PxOf(Kind));
+        var side = WidthRatio / 2f;
+        var spread = EchoSpreadOf(motion, effects);
+        var reach = (motion == MotionStyle.Count ? new Vector2(side + 0.3f, 0.8f) * spread : new Vector2(side + (0.7f * spread), 0.8f * spread)) * sheet.Sizes.PxOf(Kind);
+        return bounds.Union(new ScreenRect(middle - reach, middle + reach));
+    }
+
+    private readonly ScreenRect MovingBounds(GlyphSheet sheet, MotionStyle motion, float bounce, in SlamEffects effects)
+    {
+        var px = sheet.Sizes.PxOf(Kind);
         if (motion == MotionStyle.Slam)
         {
             // いちばん大きいときの数字と強い光、伸びきった光の線、広がりきった残像、揺れが入る大きさ。
@@ -199,6 +216,14 @@ internal struct LiveNumber
 
     /// <summary>出してから、すべての文字が消えるまでの時間。桁ごとに弾む動きだけは、文字の数で変わる。</summary>
     public readonly float LifeMs(in KindMotions motions) => motions.Of(Kind) == MotionStyle.Pop ? Motion.PopLifeMs(digits + bangs) : Motion.WaveLifeMs;
+
+    /// <summary>残像がすべて消える時刻。止めていた分を引かない時間で測る。残像を出さないなら 0。</summary>
+    public readonly float EchoEndMs(in KindMotions motions, in SlamEffects effects)
+        => effects.Echo > 0f ? Motion.EchoFromMs(MotionIn(motions), digits + bangs - 1) + effects.EchoMs : 0f;
+
+    /// <summary>残像が広がりきったときの倍率。</summary>
+    private static float EchoSpreadOf(MotionStyle motion, in SlamEffects effects)
+        => motion is MotionStyle.Slam or MotionStyle.Count ? effects.EchoSpread : 1f + ((effects.EchoSpread - 1f) * DigitEchoSpread);
 
     /// <summary>カウントアップの、その時点の値を並べた数字。「!」は値が揃ってから出すが、そのとき横へずれないよう、はじめから場所を空けておく。</summary>
     public readonly LiveNumber Counting(in CountPose pose)
@@ -313,30 +338,39 @@ internal struct LiveNumber
             return true;
         }
 
-        place = Enlarged(sprite, center, pose.Scale, pose.Shake, GlyphRasterizer.DetailOf(layer, px), px, alpha);
+        place = Enlarged(sprite, center * pose.Scale, pose.Scale, pose.Shake, GlyphRasterizer.DetailOf(layer, px), px, alpha);
         return true;
     }
 
-    /// <summary>数字の高さの真ん中を中心に、zoom 倍にした文字の場所。</summary>
-    private readonly Placement Enlarged(in Sprite sprite, float center, float zoom, Vector2 shake, float detail, float px, float alpha)
+    /// <summary>数字の高さの真ん中を中心に、zoom 倍にした文字の場所。x は、その文字の中央の、数字の中央からの距離。</summary>
+    private readonly Placement Enlarged(in Sprite sprite, float x, float zoom, Vector2 shake, float detail, float px, float alpha)
     {
-        var spot = new Vector2(center * zoom, Middle * (zoom - 1f)) + shake;
+        var spot = new Vector2(x, Middle * (zoom - 1f)) + shake;
         var scale = zoom / detail;
         return new Placement(Position + (spot * px) + (sprite.Offset * scale), new Vector2(scale), alpha);
     }
 
-    /// <summary>叩きつけの残像の、index 番目の文字。ageMs は、止めていた分を引かない時間。描くものがなければ false。</summary>
+    /// <summary>
+    /// 残像の、index 番目の文字。ageMs は、止めていた分を引かない時間。pose は叩きつけの揺れで、ほかの動きでは空でよい。
+    /// 1文字ずつ広がる動きでは、文字ごとに違う時刻に出て消える。描くものがなければ false。
+    /// </summary>
     public readonly bool TryPlaceEcho(GlyphSheet sheet, int index, float ageMs, in SlamPose pose, in SlamEffects effects, out Sprite sprite, out Placement place)
     {
         place = default;
         sprite = sheet.Get(Kind, glyphs[index], GlyphLayer.SlamEcho);
-        var (strength, step) = Motion.Echo(ageMs, effects.EchoMs);
-        var alpha = EchoAlpha * effects.Echo * strength;
-        if (sprite.IsEmpty || alpha <= 0f) return false;
+        if (sprite.IsEmpty || effects.Echo <= 0f) return false;
 
+        var motion = MotionOn(sheet);
+        var whole = motion is MotionStyle.Slam or MotionStyle.Count;
+        var (center, turn) = Slot(index);
+        var (strength, step) = Motion.Echo(ageMs, effects.EchoMs, Motion.EchoFromMs(motion, turn));
+        var alpha = EchoAlpha * effects.Echo * strength * (whole ? 1f : DigitEchoAlpha);
+        if (alpha <= 0f) return false;
+
+        // 数字全体で広がるときは数字の中央から、1文字ずつのときはその文字の中央から広がる。
         var px = sheet.Sizes.PxOf(Kind);
-        var zoom = float.Lerp(1f, effects.EchoSpread, step);
-        place = Enlarged(sprite, Slot(index).Center, zoom, pose.Shake, GlyphRasterizer.DetailOf(GlyphLayer.SlamEcho, px), px, alpha);
+        var zoom = float.Lerp(1f, EchoSpreadOf(motion, effects), step);
+        place = Enlarged(sprite, whole ? center * zoom : center, zoom, pose.Shake, GlyphRasterizer.DetailOf(GlyphLayer.SlamEcho, px), px, alpha);
         return true;
     }
 

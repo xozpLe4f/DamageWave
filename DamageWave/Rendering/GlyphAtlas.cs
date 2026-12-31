@@ -8,8 +8,8 @@ using Dalamud.Plugin.Services;
 
 namespace DamageWave.Rendering;
 
-/// <summary>文字の画像を何で作るか。</summary>
-internal readonly record struct GlyphOrder(GlyphSizes Sizes, Palette Palette, KindMotions Motions, NumberFace Face);
+/// <summary>文字の画像を何で作るか。Echoes は、叩きつけのほかに、残像の画像もいる種類。</summary>
+internal readonly record struct GlyphOrder(GlyphSizes Sizes, Palette Palette, KindMotions Motions, NumberFace Face, KindSwitches Echoes = default);
 
 /// <summary>
 /// 文字の画像を別スレッドで作り、できたら差し替える。できるまでは、前の画像を使い続けられる。
@@ -74,7 +74,7 @@ internal sealed class GlyphAtlas(ITextureProvider textures, IPluginLog log, stri
                 lock (gate) order = wanted!.Value;
 
                 var fontPath = Path.Combine(fontFolder, FaceMetrics.Of(order.Face).File);
-                var sheet = await Task.Run(() => GlyphRasterizer.Build(fontPath, order.Sizes, order.Palette, order.Motions, order.Face), token).ConfigureAwait(false);
+                var sheet = await Task.Run(() => GlyphRasterizer.Build(fontPath, order.Sizes, order.Palette, order.Motions, order.Face, order.Echoes), token).ConfigureAwait(false);
                 var texture = await textures.CreateFromRawAsync(
                     RawImageSpecification.Rgba32(sheet.Width, sheet.Height), sheet.Pixels, $"DamageWave {name}", token).ConfigureAwait(false);
 

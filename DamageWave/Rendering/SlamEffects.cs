@@ -20,13 +20,13 @@ public enum SparkStyle
 }
 
 /// <summary>
-/// 叩きつけに足すエフェクトの強さ。どれも 0 なら出さない。
+/// 数字に足すエフェクトの強さ。どれも 0 なら出さない。残像はどの動きにも付き、火花と走る光は叩きつけだけに付く。
 /// Echo は残像の濃さ、EchoSpread は残像が広がりきったときの倍率、Sparks は火花の数、
 /// SparkReach は火花が飛ぶ距離の倍率、Shine は左から右へ走る光の明るさ、EchoMs は残像が消えるまでの長さ。
 /// </summary>
 internal readonly record struct SlamEffects(float Echo, float EchoSpread, int Sparks, float SparkReach, SparkStyle SparkStyle, float Shine, float EchoMs = 700f);
 
-/// <summary>自分の攻撃の種類ごとの、叩きつけに足すエフェクト。ほかの種類には、いつも何も足さない。</summary>
+/// <summary>自分の攻撃の種類ごとの、数字に足すエフェクト。ほかの種類には、いつも何も足さない。</summary>
 internal readonly record struct KindEffects(SlamEffects Normal, SlamEffects Direct, SlamEffects Critical, SlamEffects CriticalDirect, SlamEffects DamageOverTime = default)
 {
     public SlamEffects Of(NumberKind kind) => kind switch

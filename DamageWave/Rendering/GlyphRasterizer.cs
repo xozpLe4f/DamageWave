@@ -44,7 +44,7 @@ internal enum GlyphLayer : byte
     /// <summary>叩きつけで、本体の前で文字そのものが輝く光。</summary>
     SlamFlash,
 
-    /// <summary>叩きつけの残像になる、輪郭だけの線。</summary>
+    /// <summary>残像になる、輪郭だけの線。叩きつけでない種類では、残像を選んだときだけ作る。</summary>
     SlamEcho,
 
     /// <summary>叩きつけのあとに走る光が、外側へ広がる部分。文字の輝きは LandingFlash を使う。</summary>
@@ -162,8 +162,8 @@ internal static class GlyphRasterizer
         _ => 1f,
     };
 
-    /// <summary>fontPath は face の書体のファイル。motions は種類ごとの動きで、その動きに使う画像だけを作る。</summary>
-    public static GlyphSheet Build(string fontPath, GlyphSizes sizes, Palette palette = default, KindMotions motions = default, NumberFace face = default)
+    /// <summary>fontPath は face の書体のファイル。motions は種類ごとの動きで、その動きに使う画像だけを作る。echoes は、叩きつけのほかに、残像の画像もいる種類。</summary>
+    public static GlyphSheet Build(string fontPath, GlyphSizes sizes, Palette palette = default, KindMotions motions = default, NumberFace face = default, KindSwitches echoes = default)
     {
         // 並べる側も同じ大きさを使うよう、書体を覚えさせておく。
         sizes = sizes with { Face = face };
@@ -179,7 +179,7 @@ internal static class GlyphRasterizer
         {
             for (var glyph = 0; glyph < GlyphCount; glyph++) letters[glyph] = LoadLetter(family, glyph, face);
             var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 6) };
-            Parallel.For(0, GlyphCount, options, glyph => painted[glyph] = PaintGlyph(letters[glyph], glyph, sizes, palette, motions));
+            Parallel.For(0, GlyphCount, options, glyph => painted[glyph] = PaintGlyph(letters[glyph], glyph, sizes, palette, motions, echoes));
         }
         finally
         {
@@ -205,7 +205,7 @@ internal static class GlyphRasterizer
     }
 
     /// <summary>1文字分の、全種類の画像。</summary>
-    private static List<(int Index, Layer Layer)> PaintGlyph(Letter plain, int glyph, GlyphSizes sizes, Palette palette, KindMotions motions)
+    private static List<(int Index, Layer Layer)> PaintGlyph(Letter plain, int glyph, GlyphSizes sizes, Palette palette, KindMotions motions, KindSwitches echoes)
     {
         var images = new List<(int Index, Layer Layer)>();
         for (var kind = 0; kind < NumberStyle.Count; kind++)
@@ -245,15 +245,23 @@ internal static class GlyphRasterizer
                 Add(GlyphLayer.PopLarge, PaintEdged(letter, style, px * DetailOf(GlyphLayer.PopLarge, px)));
             }
 
-            if (motion != MotionStyle.Slam || style.Glow is not { } around) continue;
             var large = px * DetailOf(GlyphLayer.SlamBody, px);
+            if (motion != MotionStyle.Slam)
+            {
+                if (echoes.Of((NumberKind)kind)) AddEcho();
+                continue;
+            }
+
+            if (style.Glow is not { } around) continue;
             var largeMask = Rasterize(letter, large, letter.Bold * large, large * GlowWideSigma * 3f);
             Add(GlyphLayer.SlamBody, PaintGradient(largeMask, style, large));
             Add(GlyphLayer.SlamGlow, PaintGlow(largeMask, around, large));
             Add(GlyphLayer.SlamFlash, PaintSolid(Rasterize(letter, large, SlamFlashLine * large, 0f), style.Bright, 0f));
             Add(GlyphLayer.SlamStrong, PaintStrong(letter, style, px * DetailOf(GlyphLayer.SlamStrong, px)));
-            Add(GlyphLayer.SlamEcho, PaintLine(Rasterize(letter, large, EchoLine * large, 0f), style.Middle));
+            AddEcho();
             Add(GlyphLayer.ShineGlow, PaintSolid(Rasterize(letter, px, ShineLine * px, px * ShineSigma * 3f), strong, px * ShineSigma));
+
+            void AddEcho() => Add(GlyphLayer.SlamEcho, PaintLine(Rasterize(letter, large, EchoLine * large, 0f), style.Middle));
 
             void Add(GlyphLayer layer, Layer image) => images.Add((GlyphSheet.IndexOf((NumberKind)kind, glyph, layer), image));
         }
@@ -293,7 +301,7 @@ internal static class GlyphRasterizer
     private static GraphicsPath LoadOutline(FontFamily family, int glyph, NumberFace face, FaceMetrics metrics)
     {
         // Zen Dots の「0」は「O」から作る。ほかの書体の「0」は、そのまま使える。
-        var angular = face == NumberFace.Angular;
+        var angular = face is NumberFace.Angular or NumberFace.AngularThin;
         if (glyph == CommaGlyph && face == NumberFace.Round) return RoundComma();
         if (glyph == MpGlyph && face == NumberFace.Round) return RoundMp();
 

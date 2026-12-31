@@ -40,6 +40,7 @@ internal sealed class NumberRenderer : IDisposable
         board.Limit = look.Limit;
         board.EnemyRaise = look.EnemyRaise;
         board.LingerMs = LingerMs;
+        board.Effects = look.Effects;
         cover = new UiCover(textures, scene, log);
         RequestAtlas();
     }
@@ -83,11 +84,12 @@ internal sealed class NumberRenderer : IDisposable
         board.Limit = value.Limit;
         board.EnemyRaise = value.EnemyRaise;
         board.LingerMs = LingerMs;
+        board.Effects = value.Effects;
         RequestAtlas();
     }
 
     /// <summary>今の設定の画像を頼む。文字の画像は作り直しに少しかかるので、できるまでは今の画像で描き続ける。</summary>
-    private void RequestAtlas() => atlas.Request(new GlyphOrder(look.Sizes, look.Palette, look.Motions, look.Face));
+    private void RequestAtlas() => atlas.Request(new GlyphOrder(look.Sizes, look.Palette, look.Motions, look.Face, KindSwitches.Echoes(look.Motions, look.Effects)));
 
     /// <summary>毎フレーム、数字を足す前に呼ぶ。</summary>
     public void BeginFrame(double nowMs)
@@ -237,9 +239,12 @@ internal sealed class NumberRenderer : IDisposable
                 LaySlam(sink, sheet, number, age, passed);
                 return;
             case MotionStyle.Count:
+                LayEcho(sink, sheet, number, passed, default);
                 LayCount(sink, sheet, number, age);
                 return;
             case MotionStyle.Pop:
+                LayEcho(sink, sheet, number, passed, default);
+
                 // 重なった桁の境目が見えるよう、本体は左から順に、右の文字ほど手前に描く。
                 if (look.Glow) LayPop(sink, sheet, number, age, glow: true);
                 LayPop(sink, sheet, number, age, glow: false);
@@ -247,6 +252,7 @@ internal sealed class NumberRenderer : IDisposable
         }
 
         // 隣の文字の光が数字の上にかからないよう、先に光をすべて描く。
+        LayEcho(sink, sheet, number, passed, default);
         var landing = look.Landing.Of(number.Kind);
         if (look.Glow) LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.Glow);
         if (look.Glow && landing) LayGlyphs(sink, sheet, number, age, look.Bounce, GlyphLayer.LandingGlow);
@@ -304,11 +310,7 @@ internal sealed class NumberRenderer : IDisposable
             sink.Add(GlyphSheet.StreakIndex(number.Kind), streak, line);
 
         LaySparks(sink, sheet, number, passed, effects, behind: true);
-        for (var i = 0; i < number.Length; i++)
-        {
-            if (!number.TryPlaceEcho(sheet, i, passed, pose, effects, out var sprite, out var place)) break;
-            sink.Add(number.SpriteIndex(i, GlyphLayer.SlamEcho), sprite, place);
-        }
+        LayEcho(sink, sheet, number, passed, pose);
 
         if (look.Glow)
         {
@@ -325,6 +327,17 @@ internal sealed class NumberRenderer : IDisposable
 
         LaySlamGlyphs(sink, sheet, number, pose, GlyphLayer.SlamFlash);
         LaySparks(sink, sheet, number, passed, effects, behind: false);
+    }
+
+    /// <summary>残像。動きによっては1文字ずつ違う時刻に出て消えるので、描かないものがあっても続ける。</summary>
+    private void LayEcho(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float passed, in SlamPose pose)
+    {
+        var effects = look.Effects.Of(number.Kind);
+        if (effects.Echo <= 0f) return;
+        for (var i = 0; i < number.Length; i++)
+        {
+            if (number.TryPlaceEcho(sheet, i, passed, pose, effects, out var sprite, out var place)) sink.Add(number.SpriteIndex(i, GlyphLayer.SlamEcho), sprite, place);
+        }
     }
 
     private void LaySparks(IGlyphSink sink, GlyphSheet sheet, in LiveNumber number, float age, in SlamEffects effects, bool behind)

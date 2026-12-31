@@ -19,6 +19,9 @@ public enum NumberFace
 
     /// <summary>魔導書(New Rocker)。</summary>
     Grimoire,
+
+    /// <summary>角ばった文字(細め)。Angular と同じ書体で、本体を太らせない。</summary>
+    AngularThin,
 }
 
 /// <summary>
@@ -54,6 +57,7 @@ internal sealed record FaceMetrics(string File, float Digit, float Bang, float C
         {
             Bold = 0f, DigitMiddles = [274f, 208.5f, 275f, 252f, 279.5f, 258.5f, 258.5f, 255.5f, 265.5f, 257.5f],
         },
+        new("ZenDots-Regular.ttf", 1.07f, 0.50f, 0.42f, 0.69f, 1.30f) { Bold = 0f },
     ];
 
     /// <summary>書体の1emを、文字サイズの何倍で描くか。</summary>

@@ -151,15 +151,27 @@ internal static class Motion
     }
 
     /// <summary>
-    /// 叩きつけの残像の濃さ(1から0)と、広がりがどこまで進んだか(0から1)。lastMs は、ぶつかってから消えるまでの長さ。
+    /// 残像の濃さ(1から0)と、広がりがどこまで進んだか(0から1)。fromMs は広がり始める時刻、lastMs は、そこから消えるまでの長さ。
     /// 濃いままで広がり、終わりに近づくほど早く薄くなる。
     /// </summary>
-    public static (float Strength, float Step) Echo(float ageMs, float lastMs)
+    public static (float Strength, float Step) Echo(float ageMs, float lastMs, float fromMs = SlamHitMs)
     {
-        if (ageMs < SlamHitMs || ageMs >= SlamHitMs + lastMs) return default;
-        var passed = (ageMs - SlamHitMs) / lastMs;
+        if (ageMs < fromMs || ageMs >= fromMs + lastMs) return default;
+        var passed = (ageMs - fromMs) / lastMs;
         return (1f - (passed * passed), Sample(EchoTable, passed));
     }
+
+    /// <summary>
+    /// 残像が広がり始める時刻。叩きつけはぶつかった瞬間、カウントアップは値が揃った瞬間で、数字全体が一度に広がる。
+    /// ほかの動きでは、turn 番目の文字が着地した瞬間に、その文字だけが広がる。
+    /// </summary>
+    public static float EchoFromMs(MotionStyle motion, int turn) => motion switch
+    {
+        MotionStyle.Slam => SlamHitMs,
+        MotionStyle.Count => CountToMs,
+        MotionStyle.Pop => (turn * PopStepMs) + PopLandMs,
+        _ => (turn * StepMs) + LandMs,
+    };
 
     /// <summary>
     /// カウントアップ。value の15分の1から15段階で増え、揃ったあと、上へ動きながら消える。
