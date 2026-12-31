@@ -65,7 +65,7 @@ internal sealed class SettingsView
     private static readonly MotionStyle[] MotionStyles = [MotionStyle.Wave, MotionStyle.Count, MotionStyle.Slam, MotionStyle.Pop];
     private static readonly string[] MotionNames = ["波打つ", "カウントアップ", "叩きつける", "桁ごとに弾む"];
     private static readonly NumberFace[] Faces = Enum.GetValues<NumberFace>();
-    private static readonly string[] FaceNames = ["角ばった文字", "丸文字", "ドット", "石碑", "魔導書"];
+    private static readonly string[] FaceNames = ["角ばった文字", "丸文字", "ドット", "石碑", "魔導書", "角ばった文字(細め)"];
     private static readonly SparkStyle[] SparkStyles = [SparkStyle.Burst, SparkStyle.Trail, SparkStyle.Needle, SparkStyle.Ember];
     private static readonly string[] SparkNames = ["閃光と粒", "光の尾", "鋭い閃光", "光の粒"];
 
@@ -381,6 +381,7 @@ internal sealed class SettingsView
     {
         Toggle("landing", "着地の光", Left, y, settings.Landing.Of(kind), on => settings.SetLanding(kind, on));
         ui.Text(Left, y + 32f, "跳ねた桁が、着地した瞬間に光ります。", Theme.Sub, UiFont.Small);
+        DrawEcho(y + 70f, MotionStyle.Wave, "着地した桁から順に、輪郭が広がって消えます。");
     }
 
     private void DrawSettle(float y)
@@ -388,6 +389,41 @@ internal sealed class SettingsView
         Toggle("settle", "確定の光", Left, y, settings.Settle.Of(kind), on => settings.SetSettle(kind, on));
         var adding = kind == NumberKind.DamageOverTime && settings.DamageOverTimeTotals;
         ui.Text(Left, y + 32f, adding ? "前の合計から増えていき、値が揃った瞬間に、数字全体が光ります。" : "ダメージの15分の1から増えていき、値が揃った瞬間に、数字全体が光ります。", Theme.Sub, UiFont.Small);
+        DrawEcho(y + 70f, MotionStyle.Count, "値が揃った瞬間に、数字全体の輪郭が広がって消えます。");
+    }
+
+    /// <summary>叩きつけのほかの動きでの残像。</summary>
+    private void DrawEcho(float y, MotionStyle motion, string note)
+    {
+        var effects = settings.EffectsOf(kind);
+        Toggle($"echo.{motion}", "残像", Left, y, effects.HasEcho(motion), on => effects.SetEcho(motion, on));
+        ui.Text(Left, y + 28f, note, Theme.Sub, UiFont.Small);
+        ui.Enabled = effects.HasEcho(motion);
+        DrawEchoStrength(Left, y + 60f, 130f);
+        DrawEchoSpread(Left + 150f, y + 60f, 130f);
+        DrawEchoTime(Left + 300f, y + 60f, 180f);
+        ui.Enabled = true;
+    }
+
+    private void DrawEchoStrength(float x, float y, float width)
+    {
+        var effects = settings.EffectsOf(kind);
+        Slide("echo.strength", "濃さ", x, y, width, effects.EchoStrength, EffectSettings.MinStrength, 100, "%", value => effects.EchoStrength = value);
+    }
+
+    private void DrawEchoSpread(float x, float y, float width)
+    {
+        var effects = settings.EffectsOf(kind);
+        Slide("echo.spread", "広がり", x, y, width, effects.EchoSpread, EffectSettings.MinEchoSpread, EffectSettings.MaxEchoSpread, "%", value => effects.EchoSpread = value);
+    }
+
+    private void DrawEchoTime(float x, float y, float width)
+    {
+        var effects = settings.EffectsOf(kind);
+        var seconds = effects.EchoTime / 1000f;
+        if (!ui.Slider("echo.time", "消えるまでの時間", x, y, width, ref seconds, EffectSettings.MinEchoTime / 1000f, EffectSettings.MaxEchoTime / 1000f, 0.05f, FormattableString.Invariant($"{seconds:0.00} 秒"), out _)) return;
+        effects.EchoTime = (int)MathF.Round(seconds * 1000f);
+        Commit();
     }
 
     /// <summary>継続ダメージだけの設定。どの動きでも同じ場所に出す。</summary>
@@ -402,7 +438,7 @@ internal sealed class SettingsView
     private void DrawPop(float y)
     {
         ui.Text(Left, y, "桁が左から順に大きく飛び出し、縮みながら並んで、軽く弾みます。", Theme.Sub, UiFont.Small);
-        ui.Text(Left, y + 22f, "この動きには、選べるエフェクトはありません。", Theme.Sub, UiFont.Small);
+        DrawEcho(y + 70f, MotionStyle.Pop, "並んだ桁から順に、輪郭が広がって消えます。");
     }
 
     private void DrawSlamEffects(float y)
@@ -416,15 +452,9 @@ internal sealed class SettingsView
 
         Toggle("echo", "残像", Left, y, effects.Echo, on => effects.Echo = on);
         ui.Enabled = effects.Echo;
-        Slide("echo.strength", "濃さ", Left, y + 31f, 190f, effects.EchoStrength, EffectSettings.MinStrength, 100, "%", value => effects.EchoStrength = value);
-        Slide("echo.spread", "広がり", Left, y + 79f, 190f, effects.EchoSpread, EffectSettings.MinEchoSpread, EffectSettings.MaxEchoSpread, "%", value => effects.EchoSpread = value);
-        var echoTime = effects.EchoTime / 1000f;
-        if (ui.Slider("echo.time", "消えるまでの時間", Left, y + 127f, 190f, ref echoTime, EffectSettings.MinEchoTime / 1000f, EffectSettings.MaxEchoTime / 1000f, 0.05f, FormattableString.Invariant($"{echoTime:0.00} 秒"), out _))
-        {
-            effects.EchoTime = (int)MathF.Round(echoTime * 1000f);
-            Commit();
-        }
-
+        DrawEchoStrength(Left, y + 31f, 190f);
+        DrawEchoSpread(Left, y + 79f, 190f);
+        DrawEchoTime(Left, y + 127f, 190f);
         ui.Enabled = true;
 
         Toggle("sparks", "火花", middle, y, effects.Sparks, on => effects.Sparks = on);
