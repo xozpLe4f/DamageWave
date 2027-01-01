@@ -5,6 +5,9 @@ namespace DamageWave;
 /// <summary>見た目を確かめるための、種類ごとの決まった数字。</summary>
 internal static class SampleNumbers
 {
+    /// <summary>自分が受けたダメージの左に出す、技の名前の見本。</summary>
+    public const string ActionName = "技の名前";
+
     /// <summary>motions は種類ごとの動き。カウントアップは、桁の多い数字のほうが増え方が分かりやすい。</summary>
     public static (uint Value, int Bangs) Of(NumberKind kind, in KindMotions motions) => kind switch
     {

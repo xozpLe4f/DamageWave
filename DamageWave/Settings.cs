@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Dalamud.Configuration;
 using DamageWave.Rendering;
 using Newtonsoft.Json;
@@ -67,6 +68,9 @@ public sealed class Settings : IPluginConfiguration
 
     public DisplayMode Taken { get; set; }
 
+    /// <summary>自分が受けたダメージの左に、技の名前を出すか。1.23.1 までは出なかったので、選ばれるまでは出さない。</summary>
+    public bool TakenNames { get; set; }
+
     public DisplayMode Other { get; set; }
 
     public DisplayMode Ally { get; set; }
@@ -74,7 +78,10 @@ public sealed class Settings : IPluginConfiguration
     /// <summary>他人が他人にかけた回復。専用の見た目はないので、Standard か Hidden のどちらか。</summary>
     public DisplayMode OthersHeal { get; set; } = DisplayMode.Hidden;
 
-    /// <summary>数字の書体。すべての種類に共通。</summary>
+    /// <summary>
+    /// 数字の書体。すべての種類に共通。初めて使う人には <see cref="ForNewUser"/> で別の書体を選ぶが、ここの初期値は変えない。
+    /// 変えると、設定を一度も保存していない人と、書体の項目がない古いファイルの人の書体が、更新したときに変わってしまう。
+    /// </summary>
     public NumberFace Face { get; set; }
 
     /// <summary>通常ダメージの文字の大きさ(ピクセル)。ほかの種類は、これに対する比で決まる。</summary>
@@ -176,6 +183,20 @@ public sealed class Settings : IPluginConfiguration
     /// <summary>null なら、通常ダメージの色に合わせる。</summary>
     public uint? DamageOverTimeColor { get; set; }
 
+    /// <summary>
+    /// 選ばれた色から、くすまない濃淡を作るか。色を選んだときにオンになる。
+    /// 1.24.0 までのファイルにはないので、そのころに選ばれた色は、今までと同じ見た目のままになる。
+    /// </summary>
+    public bool NormalVivid { get; set; }
+
+    public bool DirectVivid { get; set; }
+
+    public bool CriticalVivid { get; set; }
+
+    public bool CriticalDirectVivid { get; set; }
+
+    public bool DamageOverTimeVivid { get; set; }
+
     internal DisplayMode ModeOf(NumberKind kind) => kind switch
     {
         NumberKind.Normal => Normal,
@@ -204,20 +225,22 @@ public sealed class Settings : IPluginConfiguration
         }
     }
 
-    internal Palette Palette => new(NormalColor, DirectColor, CriticalColor, CriticalDirectColor, DamageOverTimeColor);
+    internal Palette Palette => new(NormalColor, DirectColor, CriticalColor, CriticalDirectColor, DamageOverTimeColor, new KindSwitches(NormalVivid, DirectVivid, CriticalVivid, CriticalDirectVivid, DamageOverTimeVivid));
 
     /// <summary>既定ではない色が選ばれているか。</summary>
     internal bool HasColor(NumberKind kind) => (kind == NumberKind.DamageOverTime ? DamageOverTimeColor : Palette.ChosenFor(kind)) is not null;
 
+    /// <summary>色を選ぶ。null なら既定の色に戻す。</summary>
     internal void SetColor(NumberKind kind, uint? color)
     {
+        var vivid = color is not null;
         switch (kind)
         {
-            case NumberKind.Normal: NormalColor = color; break;
-            case NumberKind.Direct: DirectColor = color; break;
-            case NumberKind.Critical: CriticalColor = color; break;
-            case NumberKind.CriticalDirect: CriticalDirectColor = color; break;
-            case NumberKind.DamageOverTime: DamageOverTimeColor = color; break;
+            case NumberKind.Normal: (NormalColor, NormalVivid) = (color, vivid); break;
+            case NumberKind.Direct: (DirectColor, DirectVivid) = (color, vivid); break;
+            case NumberKind.Critical: (CriticalColor, CriticalVivid) = (color, vivid); break;
+            case NumberKind.CriticalDirect: (CriticalDirectColor, CriticalDirectVivid) = (color, vivid); break;
+            case NumberKind.DamageOverTime: (DamageOverTimeColor, DamageOverTimeVivid) = (color, vivid); break;
         }
     }
 
@@ -383,10 +406,25 @@ public sealed class Settings : IPluginConfiguration
 
     internal GlyphSizes Sizes => new(Size, NormalScale / 100f, DirectScale / 100f, CriticalScale / 100f, CriticalDirectScale / 100f, DamageOverTime: DamageOverTimeScale / 100f);
 
-    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette, DamageOverTimeTotals, Linger);
+    internal Look ToLook() => new(Face, Sizes, Speed, Bounce, EnemyHeight / 100f, Glow, Landing, Settle, Motions, Effects, Marks, Commas, Limit, UnderUi, Palette, DamageOverTimeTotals, Linger, TakenNames);
 
-    /// <summary>見た目と種類ごとの扱いを初期値に戻す。置き換えのオンとオフは変えない。</summary>
-    internal void Reset() => CopyFrom(new Settings { Enabled = Enabled });
+    /// <summary>見た目と種類ごとの扱いを、初めて使う人と同じ値に戻す。置き換えのオンとオフは変えない。</summary>
+    internal void Reset()
+    {
+        var initial = ForNewUser();
+        initial.Enabled = Enabled;
+        CopyFrom(initial);
+    }
+
+    /// <summary>初めて使う人の設定。</summary>
+    internal static Settings ForNewUser() => new() { Face = NumberFace.Simple };
+
+    /// <summary>
+    /// このプラグインを初めて使うか。file は設定ファイルの場所。設定ファイルは何かを変えるまでできないので、プラグインのフォルダも見る。
+    /// フォルダは、どの版も起動したときに作ってきたので、使ったことがあれば残っている。
+    /// Dalamud が伝える読み込みの理由は、オフからオンに戻したときも「インストール」になるため使えない。
+    /// </summary>
+    internal static bool IsFirstUse(FileInfo file) => !file.Exists && !Directory.Exists(Path.ChangeExtension(file.FullName, null));
 
     /// <summary>ファイルを手で書き換えたときなどの、ありえない値を直す。</summary>
     internal void Repair()
@@ -433,6 +471,7 @@ public sealed class Settings : IPluginConfiguration
         Method = other.Method;
         foreach (var kind in Enum.GetValues<NumberKind>()) SetMode(kind, other.ModeOf(kind));
         OthersHeal = other.OthersHeal;
+        TakenNames = other.TakenNames;
         Face = other.Face;
         Size = other.Size;
         NormalScale = other.NormalScale;
@@ -463,5 +502,10 @@ public sealed class Settings : IPluginConfiguration
         CriticalColor = other.CriticalColor;
         CriticalDirectColor = other.CriticalDirectColor;
         DamageOverTimeColor = other.DamageOverTimeColor;
+        NormalVivid = other.NormalVivid;
+        DirectVivid = other.DirectVivid;
+        CriticalVivid = other.CriticalVivid;
+        CriticalDirectVivid = other.CriticalDirectVivid;
+        DamageOverTimeVivid = other.DamageOverTimeVivid;
     }
 }

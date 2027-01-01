@@ -8,6 +8,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using DamageWave.Capture;
+using DamageWave.Names;
 using DamageWave.Native;
 using DamageWave.Rendering;
 using DamageWave.Ui;
@@ -34,6 +35,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly DalamudFonts uiFonts;
     private readonly SampleGlyphs samples;
     private readonly CaptureLog records = new();
+    private readonly ActionNames actions;
     private readonly DamageCapture? capture;
     private readonly PendingNumber[] pending = new PendingNumber[64];
     private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -71,7 +73,8 @@ public sealed class Plugin : IDalamudPlugin
         LeaveGameUiAfterCrash();
 
         var fontFolder = Path.Combine(pluginInterface.AssemblyLocation.DirectoryName!, "Assets");
-        renderer = new NumberRenderer(textures, new GameScene(gameGui), log, fontFolder, settings.ToLook());
+        actions = new ActionNames(() => data.GetExcelSheet<Lumina.Excel.Sheets.Action>(), log);
+        renderer = new NumberRenderer(textures, new GameScene(gameGui), log, fontFolder, settings.ToLook(), () => new GameLetters(data.GameData));
         test = new TestDisplay(renderer);
         uiReport = new UiReport(textures, readback, log);
         native = new NativeCanvas(overlay, framework, textures, log, renderer, crashMark, () => clock.Elapsed.TotalMilliseconds);
@@ -153,7 +156,7 @@ public sealed class Plugin : IDalamudPlugin
                 for (var i = 0; i < count; i++)
                 {
                     ref readonly var next = ref pending[i];
-                    renderer.Spawn(next.Kind, next.Value, next.Bangs, next.Target, next.Feet, next.Head);
+                    renderer.Spawn(next.Kind, next.Value, next.Bangs, next.Target, next.Feet, next.Head, settings.TakenNames ? actions.Of(next.ActionId) : null);
                 }
             }
 
@@ -191,16 +194,28 @@ public sealed class Plugin : IDalamudPlugin
             log.Error(ex, "Could not read the settings; using the defaults");
         }
 
+        if (loaded is null && Settings.IsFirstUse(pluginInterface.ConfigFile)) return StartFirstUse();
         loaded ??= new Settings();
         loaded.Repair();
         return loaded;
     }
 
-    private bool SaveSettings()
+    /// <summary>初めて使う人の設定を作る。次に起動したときには初めてとみなされないので、すぐに保存する。</summary>
+    private Settings StartFirstUse()
+    {
+        var first = Settings.ForNewUser();
+        Save(first);
+        log.Information("First use; starting with the typeface {Face}", first.Face);
+        return first;
+    }
+
+    private bool SaveSettings() => Save(settings);
+
+    private bool Save(Settings value)
     {
         try
         {
-            pluginInterface.SavePluginConfig(settings);
+            pluginInterface.SavePluginConfig(value);
             return true;
         }
         catch (Exception ex)

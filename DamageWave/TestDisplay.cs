@@ -56,7 +56,7 @@ internal sealed class TestDisplay(NumberRenderer renderer)
         if (Mode == TestMode.Single)
         {
             var (value, bangs) = SampleNumbers.Of(Kind, renderer.Motions);
-            renderer.Spawn(Kind, value, bangs, center);
+            renderer.Spawn(Kind, value, bangs, center, SampleNumbers.ActionName);
             return;
         }
 
@@ -72,7 +72,7 @@ internal sealed class TestDisplay(NumberRenderer renderer)
             var (value, bangs) = i > 0 && AllKinds[i - 1] == kind ? (37020u, 1) : SampleNumbers.Of(kind, renderer.Motions);
             var column = (i % 2) - 0.5f;
             var row = (i / 2) - 2f;
-            renderer.Spawn(kind, value, bangs, center + (new Vector2(column, row) * step));
+            renderer.Spawn(kind, value, bangs, center + (new Vector2(column, row) * step), SampleNumbers.ActionName);
         }
     }
 }
