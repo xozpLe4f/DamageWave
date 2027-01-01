@@ -65,6 +65,16 @@ internal static class DamageJudge
     private const int MpRecovery = 22;
     private const int HealingCritical = 34;
 
+    /// <summary>技の番号が、どの表の番号かを表す値のうち、技を表すもの。</summary>
+    private const byte FromAction = 1;
+
+    /// <summary>
+    /// 数字の左に技の名前を出す1件か。自分が受けた技のダメージだけで、オートアタックと継続ダメージは、標準の表示と同じく名前を出さない。
+    /// actionKind は、一緒に届く番号が何の番号か。
+    /// </summary>
+    public static bool IsNamed(in Hit hit, in Decision decision, byte actionKind)
+        => decision is { Verdict: Verdict.Show, Number: NumberKind.Taken } && !hit.IsTick && hit.Kind is > LastTickDamage and <= LastDamage && actionKind == FromAction;
+
     public static bool IsNumber(int kind) => IsDamage(kind) || kind is Healing or HealingCritical or MpRecovery;
 
     public static Decision Decide(in Hit hit)

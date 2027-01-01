@@ -16,8 +16,8 @@ using FFXIVClientStructs.STD;
 
 namespace DamageWave.Capture;
 
-/// <summary>置き換える数字1つ。Feet と Head は、対象の足元の位置と、そこから頭までの高さ。</summary>
-internal readonly record struct PendingNumber(NumberKind Kind, uint Value, int Bangs, Target Target, Vector3 Feet, float Head);
+/// <summary>置き換える数字1つ。Feet と Head は、対象の足元の位置と、そこから頭までの高さ。ActionId は、名前を出す技の番号で、出さないなら 0。</summary>
+internal readonly record struct PendingNumber(NumberKind Kind, uint Value, int Bangs, Target Target, Vector3 Feet, float Head, uint ActionId);
 
 /// <summary>
 /// ゲームが数字の表示を依頼するところに割り込み、置き換えるものだけ標準の表示を止める。
@@ -206,7 +206,7 @@ internal sealed unsafe class DamageCapture : IDisposable
         var decision = DisplayRule.Apply(DamageJudge.Decide(hit), settings);
         var replaced = Replacing && target != null && decision.Verdict switch
         {
-            Verdict.Show => TryQueue(target, decision, (uint)hit.Value),
+            Verdict.Show => TryQueue(target, decision, (uint)hit.Value, DamageJudge.IsNamed(hit, decision, entry->ActionKind) ? entry->ActionId : 0),
             Verdict.Hide => IsDrawing(),
             _ => false,
         };
@@ -215,7 +215,7 @@ internal sealed unsafe class DamageCapture : IDisposable
         if (replaced && parts.Others > 0)
         {
             var rest = DisplayRule.Apply(new Decision(Verdict.Show, NumberKind.Other), settings);
-            if (rest.Verdict == Verdict.Show) Enqueue(target, rest, parts.Others);
+            if (rest.Verdict == Verdict.Show) Enqueue(target, rest, parts.Others, 0);
         }
 
         records.Add(new CaptureRecord
@@ -354,18 +354,18 @@ internal sealed unsafe class DamageCapture : IDisposable
     }
 
     /// <summary>描画できる状態なら数字を渡す。渡せなければ false を返し、標準の表示に任せる。</summary>
-    private bool TryQueue(BattleChara* target, in Decision decision, uint value)
+    private bool TryQueue(BattleChara* target, in Decision decision, uint value, uint actionId)
     {
         // 1回の依頼で複数届いたときは、2件目からは止めるだけにして、二重に出さない。
         var isMp = decision.Number == NumberKind.MpHeal;
         if (isMp ? current.HandledMp : current.Handled) return true;
-        if (!IsDrawing() || !Enqueue(target, decision, value)) return false;
+        if (!IsDrawing() || !Enqueue(target, decision, value, actionId)) return false;
         if (isMp) current.HandledMp = true;
         else current.Handled = true;
         return true;
     }
 
-    private bool Enqueue(BattleChara* target, in Decision decision, uint value)
+    private bool Enqueue(BattleChara* target, in Decision decision, uint value, uint actionId)
     {
         // Height は見た目の高さと合わないので、名前が出る高さを頭の位置とみなす。
         var head = target->NameplateOffset.Y;
@@ -375,7 +375,7 @@ internal sealed unsafe class DamageCapture : IDisposable
         {
             if (queued >= queue.Length) return false;
             queue[queued++] = new PendingNumber(
-                decision.Number, value, decision.Bangs, new Target(target->EntityId, target->ObjectIndex), target->Position, head);
+                decision.Number, value, decision.Bangs, new Target(target->EntityId, target->ObjectIndex), target->Position, head, actionId);
         }
 
         return true;
