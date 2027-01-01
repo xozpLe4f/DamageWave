@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
 using DamageWave.Rendering;
@@ -18,8 +19,15 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     /// <summary>この時間だけ描けていなければ、標準の表示に任せる。</summary>
     private const double StallMs = 500;
 
+    /// <summary>数字の入れ物1つに入れる部品の数。</summary>
+    private const int ChunkSize = 256;
+
     /// <summary>上限いっぱいの数字が、いちばん長い桁で出ても足りる数。</summary>
-    private const int MaxChunks = ((NumberBoard.Capacity * LiveNumber.MaxLength * GlyphSheet.LayerCount) + GlyphChunk.Size - 1) / GlyphChunk.Size;
+    private const int MaxChunks = ((NumberBoard.Capacity * LiveNumber.MaxLength * GlyphSheet.LayerCount) + ChunkSize - 1) / ChunkSize;
+
+    /// <summary>ゲームや他のプラグインの部品と重ならない番号の始まり。技の名前の番号は、数字の番号の続きにする。</summary>
+    private const uint FirstNodeId = 260_000_000;
+    private const uint FirstNameId = FirstNodeId + (MaxChunks * (ChunkSize + 1));
 
     /// <summary>数字はこれらより下に出す。</summary>
     private static readonly string[] HudNames = ["_ActionBar", "_PartyList", "_ParameterWidget", "ChatLog", "_EnemyList", "_TargetInfo", "_TargetInfoMainTarget"];
@@ -34,6 +42,13 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     private readonly List<GlyphChunk> chunks = [];
     private GlyphBank? bank;
     private int bankVersion;
+
+    /// <summary>技の名前の入れ物と画像。名前が初めて出るときに作る。</summary>
+    private GlyphChunk? nameChunk;
+    private GlyphBank? nameBank;
+    private int nameVersion;
+    private int usedNames;
+    private bool namesFailed;
     private int layer;
     private int used;
     private int ticks;
@@ -65,7 +80,7 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     /// <summary>今、実際に描けているか。</summary>
     public bool Ready => Active && now() - lastDrawnMs <= StallMs;
 
-    public string Stats => $"native={(Failure is not null ? "failed" : Ready ? "on" : wanted ? "waiting" : "off")} layer={layer} chunks={chunks.Count} used={used}";
+    public string Stats => $"native={(Failure is not null ? "failed" : Ready ? "on" : wanted ? "waiting" : "off")} layer={layer} chunks={chunks.Count} used={used} names={(namesFailed ? "failed" : nameChunk is null ? "none" : usedNames.ToString())}";
 
     /// <summary>この方式を使うかどうかを選ぶ。選び直せば、エラーで退いたあとでももう一度試す。</summary>
     public void Select(bool on)
@@ -73,6 +88,7 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
         if (wanted == on) return;
         wanted = on;
         Failure = null;
+        namesFailed = false;
     }
 
     /// <summary>ゲームの画面の位置と大きさを伝える。毎フレーム呼ぶ。</summary>
@@ -86,8 +102,14 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
     {
         // 足りない分は次のフレームまでに増やすので、今は数えるだけにする。
         var index = used++;
-        if (index >= chunks.Count * GlyphChunk.Size) return;
-        chunks[index / GlyphChunk.Size].Set(index % GlyphChunk.Size, spriteIndex, sprite, place with { TopLeft = place.TopLeft - screenTopLeft });
+        if (index >= chunks.Count * ChunkSize) return;
+        chunks[index / ChunkSize].Set(index % ChunkSize, spriteIndex, sprite, place with { TopLeft = place.TopLeft - screenTopLeft });
+    }
+
+    void IGlyphSink.AddName(int index, in Sprite sprite, in Placement place)
+    {
+        if (nameChunk is null || namesFailed || usedNames >= nameChunk.Size) return;
+        nameChunk.Set(usedNames++, index, sprite, place with { TopLeft = place.TopLeft - screenTopLeft });
     }
 
     /// <summary>部品を増やす、外すのは、ゲームがUIを処理していないこのタイミングだけで行う。</summary>
@@ -105,10 +127,14 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
                 // ログイン前はHUDがない。毎フレーム探す必要はないので間を空ける。
                 if (ticks++ % 30 == 0) TryStart();
             }
-            else if (used * 2 > chunks.Count * GlyphChunk.Size && chunks.Count < MaxChunks)
+            else if (used * 2 > chunks.Count * ChunkSize && chunks.Count < MaxChunks)
             {
                 // 叩きつけは出た瞬間がいちばん大事なので、足りなくなる前に増やしておく。
                 AddChunk();
+            }
+            else if (nameChunk is null && !namesFailed && renderer.CurrentNames is not null)
+            {
+                AddNameChunk();
             }
         }
         catch (Exception ex)
@@ -142,23 +168,58 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
 
     private void AddChunk()
     {
-        var chunk = new GlyphChunk(bank!, chunks.Count, OnChunkUpdate);
+        var chunk = new GlyphChunk(bank!, FirstNodeId + ((uint)chunks.Count * (ChunkSize + 1)), ChunkSize, OnChunkUpdate);
         chunks.Add(chunk);
         overlay.AddNode(chunk, layer);
     }
 
+    /// <summary>技の名前の入れ物を作る。失敗したら、名前だけをあきらめて、数字は描き続ける。</summary>
+    private void AddNameChunk()
+    {
+        try
+        {
+            SwapNameBank();
+            nameChunk = new GlyphChunk(nameBank!, FirstNameId, NumberBoard.Capacity, OnChunkUpdate);
+            overlay.AddNode(nameChunk, layer);
+        }
+        catch (Exception ex)
+        {
+            FailNames(ex);
+        }
+    }
+
+    private void FailNames(Exception ex)
+    {
+        namesFailed = true;
+        log.Error(ex, "Could not draw action names through the game UI; only the numbers are shown");
+    }
+
     /// <summary>今の文字の画像を、ゲームのUIが使える形にして差し替える。</summary>
-    private unsafe void SwapBank()
+    private void SwapBank()
     {
         var (sheet, texture, version) = renderer.CurrentAtlas ?? throw new InvalidOperationException("The glyphs are not ready");
-        var kernel = (Texture*)textures.ConvertToKernelTexture(texture, true);
-        if (kernel == null) throw new InvalidOperationException("The glyph texture could not be converted");
-
         var old = bank;
-        bank = new GlyphBank(sheet, kernel);
+        bank = Convert(sheet, texture);
         bankVersion = version;
         foreach (var chunk in chunks) chunk.Use(bank);
         old?.Free();
+    }
+
+    private void SwapNameBank()
+    {
+        var (sheet, texture, version) = renderer.CurrentNames ?? throw new InvalidOperationException("The action names are not ready");
+        var old = nameBank;
+        nameBank = Convert(sheet, texture);
+        nameVersion = version;
+        nameChunk?.Use(nameBank);
+        old?.Free();
+    }
+
+    private unsafe GlyphBank Convert(ISheet sheet, IDalamudTextureWrap texture)
+    {
+        var kernel = (Texture*)textures.ConvertToKernelTexture(texture, true);
+        if (kernel == null) throw new InvalidOperationException("The texture could not be converted");
+        return new GlyphBank(sheet, kernel);
     }
 
     /// <summary>ゲームがこの画面を更新するたびに、入れ物ごとに呼ばれる。先頭の入れ物のときに、まとめて描く。</summary>
@@ -177,16 +238,33 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
 
     private void Draw()
     {
-        used = 0;
+        (used, usedNames) = (0, 0);
         if (Active)
         {
             if (renderer.CurrentAtlas is { } current && current.Version != bankVersion) SwapBank();
             foreach (var chunk in chunks) chunk.Align();
+            PrepareNames();
             renderer.DrawTo(this, now(), screenTopLeft, screenSize);
             lastDrawnMs = now();
         }
 
-        for (var i = 0; i < chunks.Count; i++) chunks[i].HideFrom(used - (i * GlyphChunk.Size));
+        for (var i = 0; i < chunks.Count; i++) chunks[i].HideFrom(used - (i * ChunkSize));
+        nameChunk?.HideFrom(usedNames);
+    }
+
+    /// <summary>名前の画像が新しくなっていれば、差し替える。</summary>
+    private void PrepareNames()
+    {
+        if (nameChunk is null || namesFailed) return;
+        try
+        {
+            if (renderer.CurrentNames is { } current && current.Version != nameVersion) SwapNameBank();
+            nameChunk.Align();
+        }
+        catch (Exception ex)
+        {
+            FailNames(ex);
+        }
     }
 
     private void Fail(Exception ex, string what)
@@ -208,7 +286,8 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
         }
 
         var leaked = false;
-        foreach (var chunk in chunks)
+        List<GlyphChunk> all = nameChunk is null ? chunks : [.. chunks, nameChunk];
+        foreach (var chunk in all)
         {
             try
             {
@@ -225,11 +304,20 @@ internal sealed class NativeCanvas : IGlyphSink, IDisposable
         }
 
         chunks.Clear();
-        used = 0;
+        nameChunk = null;
+        (used, usedNames) = (0, 0);
         lastDrawnMs = double.NegativeInfinity;
-        if (leaked) log.Error("Some parts were left in the game UI");
-        else bank?.Free();
-        bank = null;
+        if (leaked)
+        {
+            log.Error("Some parts were left in the game UI");
+        }
+        else
+        {
+            bank?.Free();
+            nameBank?.Free();
+        }
+
+        (bank, nameBank) = (null, null);
         mark.Clear();
         log.Information("Stopped drawing through the game UI");
     }

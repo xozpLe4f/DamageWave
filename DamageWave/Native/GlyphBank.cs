@@ -9,15 +9,15 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 namespace DamageWave.Native;
 
 /// <summary>
-/// 全種類の文字を並べた画像と、そのどこを切り出すかの一覧を、ゲームのUIが読める形で持つ。
-/// 一覧の番号は <see cref="GlyphSheet.Sprites"/> の番号と同じ。
+/// 数字や技の名前を並べた画像と、そのどこを切り出すかの一覧を、ゲームのUIが読める形で持つ。
+/// 一覧の番号は <see cref="ISheet.Sprites"/> の番号と同じ。
 /// </summary>
 internal sealed unsafe class GlyphBank
 {
     private AtkUldAsset* asset;
 
     /// <summary>texture の持ち主はここに移る。</summary>
-    public GlyphBank(GlyphSheet sheet, Texture* texture)
+    public GlyphBank(ISheet sheet, Texture* texture)
     {
         ThreadSafety.AssertMainThread();
         try

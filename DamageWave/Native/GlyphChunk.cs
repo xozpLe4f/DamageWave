@@ -16,34 +16,30 @@ namespace DamageWave.Native;
 /// </summary>
 internal sealed unsafe class GlyphChunk : IOverlayNode
 {
-    public const int Size = 256;
-
-    /// <summary>ゲームや他のプラグインの部品と重ならない番号の始まり。</summary>
-    private const uint FirstNodeId = 260_000_000;
-
     /// <summary>画像を枠に合わせて伸ばさず、そのままの大きさで描く。大きさを変えるときは、部品の拡大率を使う。</summary>
     private const byte WrapTile = 1;
 
     /// <summary>部品の見た目を変えたので、描き直してほしいという印。</summary>
     private const uint Dirty = 0x1;
 
-    private readonly nint[] images = new nint[Size];
-    private readonly int[] sprites = new int[Size];
-    private readonly Vector2[] scales = new Vector2[Size];
-    private readonly float[] angles = new float[Size];
+    private readonly nint[] images;
+    private readonly int[] sprites;
+    private readonly Vector2[] scales;
+    private readonly float[] angles;
     private readonly Action<GlyphChunk> onUpdate;
     private AtkResNode* container;
     private int shown;
 
-    public GlyphChunk(GlyphBank bank, int number, Action<GlyphChunk> onUpdate)
+    /// <summary>id から id + size までを、部品の番号に使う。size は、入れておく部品の数。</summary>
+    public GlyphChunk(GlyphBank bank, uint id, int size, Action<GlyphChunk> onUpdate)
     {
         ThreadSafety.AssertMainThread();
         this.onUpdate = onUpdate;
+        (images, sprites, scales, angles) = (new nint[size], new int[size], new Vector2[size], new float[size]);
         try
         {
-            var id = FirstNodeId + ((uint)number * (Size + 1));
             container = Create<AtkResNode>(NodeType.Res, id);
-            for (var i = 0; i < Size; i++)
+            for (var i = 0; i < size; i++)
             {
                 // 先に加えたものほど奥になる。
                 var image = Create<AtkImageNode>(NodeType.Image, id + 1 + (uint)i);
@@ -64,6 +60,8 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
         }
     }
 
+    public int Size => images.Length;
+
     public nint NodePointer => (nint)container;
 
     /// <summary>ゲームの画面につながっているか。</summary>
@@ -74,6 +72,8 @@ internal sealed unsafe class GlyphChunk : IOverlayNode
     {
         for (var i = 0; i < Size; i++)
         {
+            // 新しい一覧のほうが短いこともあるので、必ずある番号に戻しておく。
+            ((AtkImageNode*)images[i])->PartId = 0;
             ((AtkImageNode*)images[i])->PartsList = bank.Parts;
             sprites[i] = -1;
         }
