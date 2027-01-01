@@ -65,7 +65,7 @@ internal sealed class SettingsView
     private static readonly MotionStyle[] MotionStyles = [MotionStyle.Wave, MotionStyle.Count, MotionStyle.Slam, MotionStyle.Pop];
     private static readonly string[] MotionNames = ["波打つ", "カウントアップ", "叩きつける", "桁ごとに弾む"];
     private static readonly NumberFace[] Faces = Enum.GetValues<NumberFace>();
-    private static readonly string[] FaceNames = ["角ばった文字", "丸文字", "ドット", "石碑", "魔導書", "角ばった文字(細め)"];
+    private static readonly string[] FaceNames = ["角ばった文字", "丸文字", "ドット", "石碑", "魔導書", "角ばった文字(細め)", "シンプル"];
     private static readonly SparkStyle[] SparkStyles = [SparkStyle.Burst, SparkStyle.Trail, SparkStyle.Needle, SparkStyle.Ember];
     private static readonly string[] SparkNames = ["閃光と粒", "光の尾", "鋭い閃光", "光の粒"];
 
@@ -545,8 +545,10 @@ internal sealed class SettingsView
             ui.Fill(Left, top, Inner, 1f, Theme.Line);
             ui.Fill(Left, top + 10f, 128f, 38f, Theme.Plate, Theme.Corner);
             DrawSample(target, Left + 64f, top + 29f, 110f);
-            ui.Text(Left + 146f, top + (note is null ? 29f : 20f), label, Theme.Text);
+            var named = target == NumberKind.Taken;
+            ui.Text(Left + 146f, top + (named ? 17f : note is null ? 29f : 20f), label, Theme.Text);
             if (note is not null) ui.Text(Left + 146f, top + 40f, note, Theme.Sub, UiFont.Small);
+            if (named) DrawNames(Left + 146f, top + 40f);
             ui.Accent = settings.ModeOf(target) == DisplayMode.Replace ? Theme.Usual : Theme.Pick;
             if (ui.Choose($"mode.{i}", AllModeNames, Right - 330f, top + 11f, 330f, Array.IndexOf(AllModes, settings.ModeOf(target)), 3, 30f, UiFont.Small) is not { } mode) continue;
             settings.SetMode(target, AllModes[mode]);
@@ -564,6 +566,15 @@ internal sealed class SettingsView
         }
 
         ui.Text(Left, Height - 30f, "ミス、無効、他人が他人に回復したMP、バフとデバフは、いつも標準の表示です。", Theme.Sub, UiFont.Small);
+    }
+
+    /// <summary>自分が受けたダメージに、技の名前を付けるか。置き換えないなら、標準の表示に任せる。</summary>
+    private void DrawNames(float x, float y)
+    {
+        ui.Accent = Theme.Pick;
+        ui.Enabled = settings.Taken == DisplayMode.Replace;
+        Toggle("names", "技の名前も出す", x, y, settings.TakenNames, on => settings.TakenNames = on);
+        ui.Enabled = true;
     }
 
     // ------------------------------------------------------------------
@@ -623,16 +634,17 @@ internal sealed class SettingsView
     /// <summary>書体の選択。それぞれの書体で描いた数字を見て選ぶ。y は見出しの真ん中の高さ。</summary>
     private void DrawFaces(float x, float y)
     {
-        const float gap = 10f;
-        const float plate = 38f;
-        const float height = 64f;
-        var width = (Right - x - gap) / 2f;
+        const float side = 10f;
+        const float gap = 8f;
+        const float plate = 30f;
+        const float height = 52f;
+        var width = (Right - x - side) / 2f;
         ui.Text(x, y, "数字の書体", Theme.Sub, UiFont.Small);
         foreach (var face in Faces)
         {
             samples.Prepare(SamplePx * ui.Scale, settings.Palette, face);
             var (row, column) = Math.DivRem((int)face, 2);
-            var left = x + (column * (width + gap));
+            var left = x + (column * (width + side));
             var top = y + 18f + (row * (height + gap));
             var here = settings.Face == face;
             var pressed = ui.Press($"face.{face}", left, top, width, height, out var hovered);
