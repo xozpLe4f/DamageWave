@@ -1,3 +1,5 @@
+using System;
+
 namespace DamageWave.Rendering;
 
 /// <summary>見た目の種類。「!」の数は種類ではなく、数字ごとに決める。</summary>
@@ -88,19 +90,32 @@ internal sealed record NumberStyle
         return pose with { Alpha = pose.Alpha * MaxAlpha };
     }
 
-    /// <summary>1色から、上は明るく、下は暗い濃淡と、さらに暗い光を作る。</summary>
-    public NumberStyle WithColor(Rgb color) => this with
+    /// <summary>
+    /// 1色から、上は明るく、下は濃い濃淡と、さらに濃い光を作る。
+    /// vivid なら、下と光をくすませず、既定の色と同じ色なら既定の濃淡そのものにする。
+    /// false は 1.24.0 までの作り方で、下と光に黒を混ぜる。そのころに選ばれた色の見た目を変えないために残す。
+    /// </summary>
+    public NumberStyle WithColor(Rgb color, bool vivid = false)
     {
-        Top = color.Lighter(0.45f),
-        Middle = color,
-        Bottom = color.Darker(0.28f),
-        Glow = color.Darker(0.40f),
-        Strong = Strong is null ? null : color,
-        Bright = color.Lighter(0.88f),
-        Streak = color.Lighter(0.30f),
-    };
+        if (vivid && Array.Find(Defaults, style => style.Middle == color) is { } same)
+            return this with { Top = same.Top, Middle = same.Middle, Bottom = same.Bottom, Glow = same.Glow, Strong = Strong is null ? null : same.Strong, Bright = same.Bright, Streak = same.Streak };
+
+        return this with
+        {
+            Top = color.Lighter(0.45f),
+            Middle = color,
+            Bottom = vivid ? VividShades.Bottom(color) : color.Darker(0.28f),
+            Glow = vivid ? VividShades.Glow(color) : color.Darker(0.40f),
+            Strong = Strong is null ? null : color,
+            Bright = color.Lighter(0.88f),
+            Streak = color.Lighter(0.30f),
+        };
+    }
 
     public static readonly Rgb Outline = Rgb.From(0x111111);
+
+    /// <summary>自分の攻撃の、既定の色。</summary>
+    private static readonly NumberStyle[] Defaults = [Blue(1.00f), Golden()];
 
     private static readonly NumberStyle[] All =
     [

@@ -47,6 +47,11 @@ internal struct LiveNumber
     private const float DigitEchoSpread = 0.75f;
     private const float DigitEchoAlpha = 0.85f;
 
+    /// <summary>技の名前の文字の大きさ、数字との隙間、ベースラインを数字より上げる高さ(数字の文字サイズに対する比)。</summary>
+    private const float NameScale = 0.90f;
+    private const float NameGap = 0.30f;
+    private const float NameRaise = 0.03f;
+
     public bool Active;
     public NumberKind Kind;
     public double StartMs;
@@ -97,6 +102,12 @@ internal struct LiveNumber
     /// <summary>動き終わったところで、時間を止めていた長さ。残像などのエフェクトは止めないので、動きの時刻だけから引く。</summary>
     public double HeldMs;
 
+    /// <summary>数字の左に出す技の名前。なければ null。</summary>
+    public string? Name;
+
+    /// <summary>技の名前の幅。名前の文字の大きさに対する比。</summary>
+    public float NameWidth;
+
     /// <summary>左右の中央からずらす長さ。カウントアップの途中で、まだ出していない「!」の場所を空けるのに使う。</summary>
     private float shift;
     private GlyphRow glyphs;
@@ -122,11 +133,24 @@ internal struct LiveNumber
         }
     }
 
-    /// <summary>跳ねる高さと光まで含めた、数字が描かれうる範囲。</summary>
+    /// <summary>技の名前が、数字の左へはみ出す長さ。数字の文字サイズに対する比。</summary>
+    public readonly float NameReach => Name is null ? 0f : NameGap + (NameWidth * NameScale);
+
+    /// <summary>技の名前の文字の大きさ(ピクセル)。</summary>
+    public static float NamePx(NumberKind kind, in GlyphSizes sizes) => sizes.PxOf(kind) * NameScale;
+
+    /// <summary>跳ねる高さと光まで含めた、数字と技の名前が描かれうる範囲。</summary>
     public readonly ScreenRect Bounds(GlyphSheet sheet, float bounce = 1f, SlamEffects effects = default)
     {
         var motion = MotionOn(sheet);
         var bounds = MovingBounds(sheet, motion, bounce, effects);
+        if (Name is not null)
+        {
+            // 余白を2倍にして、位置を丸める分と、大きさを変えた直後に伸びる分も入れておく。
+            var left = Position.X - (((WidthRatio / 2f) + NameReach) * sheet.Sizes.PxOf(Kind)) - (NamePainter.Margin * 2f);
+            bounds = bounds with { Min = new Vector2(MathF.Min(bounds.Min.X, left), bounds.Min.Y) };
+        }
+
         if (motion == MotionStyle.Slam || effects.Echo <= 0f) return bounds;
 
         // 広がりきった残像。1文字ずつ広がるときは、端の文字の分だけ外へ出る。
@@ -313,6 +337,26 @@ internal struct LiveNumber
 
         var spot = ScreenAnchor.Round(center + (new Vector2(Slot(index).Center, Middle) * sheet.Sizes.PxOf(Kind) * zoom));
         place = new Placement(spot + (sprite.Offset * zoom), new Vector2(zoom), 1f);
+        return true;
+    }
+
+    /// <summary>
+    /// 数字の左に出す技の名前。数字と違って跳ねず、数字と一緒に消える。まだ画像がないときなど、描くものがなければ false。
+    /// ageMs は、止めていた分を引いた時間。
+    /// </summary>
+    public readonly bool TryPlaceName(NameSheet names, in GlyphSizes sizes, float ageMs, out int index, out Sprite sprite, out Placement place)
+    {
+        (index, sprite, place) = (-1, default, default);
+        if (Name is null || !names.Places.TryGetValue(Name, out index)) return false;
+        var alpha = Motion.NameAlpha(ageMs);
+        if (alpha <= 0f) return false;
+
+        // 大きさを変えた直後だけは、前の大きさの画像を伸び縮みさせる。
+        var px = sizes.PxOf(Kind);
+        var zoom = NamePx(Kind, sizes) / names.Px;
+        sprite = names.Sprites[index];
+        var left = MathF.Round(Position.X - (WidthRatio * px / 2f) - MathF.Round(NameGap * px) - (NameWidth * NameScale * px));
+        place = new Placement(new Vector2(left, Position.Y - MathF.Round(NameRaise * px)) + (sprite.Offset * zoom), new Vector2(zoom), alpha);
         return true;
     }
 

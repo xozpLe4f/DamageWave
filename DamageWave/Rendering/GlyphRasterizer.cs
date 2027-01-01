@@ -17,6 +17,10 @@ namespace DamageWave.Rendering;
 internal readonly record struct Sprite(Vector2 Offset, Vector2 Size, Vector2 UvMin, Vector2 UvMax)
 {
     public bool IsEmpty => Size.X <= 0f;
+
+    /// <summary>width × height の大きさの画像の中で、どこにあるか(ピクセル)。</summary>
+    public (int X, int Y, int Width, int Height) AreaIn(int width, int height)
+        => ((int)MathF.Round(UvMin.X * width), (int)MathF.Round(UvMin.Y * height), (int)Size.X, (int)Size.Y);
 }
 
 /// <summary>1文字に重ねる画像の種類。番号は、画像の並びにそのまま使う。</summary>
@@ -64,7 +68,7 @@ internal enum GlyphLayer : byte
 }
 
 /// <summary>全種類の文字を1枚に並べた画像。Pixels は R, G, B, A の順で、アルファは乗算しない。</summary>
-internal sealed record GlyphSheet(GlyphSizes Sizes, KindMotions Motions, NumberFace Face, int Width, int Height, byte[] Pixels, Sprite[] Sprites)
+internal sealed record GlyphSheet(GlyphSizes Sizes, KindMotions Motions, NumberFace Face, int Width, int Height, byte[] Pixels, Sprite[] Sprites) : ISheet
 {
     public const int LayerCount = 14;
 
@@ -82,11 +86,7 @@ internal sealed record GlyphSheet(GlyphSizes Sizes, KindMotions Motions, NumberF
         => ((((int)kind * GlyphRasterizer.SlotCount) + glyph) * LayerCount) + (int)layer;
 
     /// <summary>index 番目の文字が、画像の中のどこにあるか(ピクセル)。</summary>
-    public (int X, int Y, int Width, int Height) PixelArea(int index)
-    {
-        var sprite = Sprites[index];
-        return ((int)MathF.Round(sprite.UvMin.X * Width), (int)MathF.Round(sprite.UvMin.Y * Height), (int)sprite.Size.X, (int)sprite.Size.Y);
-    }
+    public (int X, int Y, int Width, int Height) PixelArea(int index) => Sprites[index].AreaIn(Width, Height);
 }
 
 /// <summary>

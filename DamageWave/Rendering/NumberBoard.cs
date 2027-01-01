@@ -296,7 +296,7 @@ internal sealed class NumberBoard
 
         // 数字だけは、いつも画面の中に収める。
         var half = (WidthPx(number, sizes) / 2f) + (Gap * basePx);
-        var low = topLeft + new Vector2(half, (style.AtBody ? BodyMargin : HeadMargin) * basePx);
+        var low = topLeft + new Vector2(half + NamePx(number, sizes), (style.AtBody ? BodyMargin : HeadMargin) * basePx);
         var high = topLeft + size - new Vector2(half, (style.AtBody ? BodyBottomMargin : HeadBottomMargin) * basePx);
         anchor = Clamp(anchor, low, high);
 
@@ -383,6 +383,7 @@ internal sealed class NumberBoard
         var basePx = sizes.Base;
         var position = from;
         var width = WidthPx(number, sizes);
+        var name = NamePx(number, sizes);
         var row = RowPx(number, sizes);
         var atBody = NumberStyle.Of(number.Kind).AtBody;
 
@@ -401,7 +402,9 @@ internal sealed class NumberBoard
                 if (!atBody && NumberStyle.Of(other.Kind).AtBody) continue;
 
                 var there = Origin(other, basePx) + other.Offset;
-                if (MathF.Abs(there.X - position.X) >= ((width + WidthPx(other, sizes)) / 2f) + (Gap * basePx)) continue;
+                // 技の名前は左へはみ出すので、右にあるほうの名前の分だけ、左右の間隔を広げる。
+                var side = there.X - position.X;
+                if (MathF.Abs(side) >= ((width + WidthPx(other, sizes)) / 2f) + (Gap * basePx) + (side < 0f ? name : NamePx(other, sizes))) continue;
 
                 // 上下の間隔は、下にある数字が跳ねる分だけ必要になる。
                 var otherRow = RowPx(other, sizes);
@@ -418,6 +421,10 @@ internal sealed class NumberBoard
 
     private static float WidthPx(in LiveNumber number, in GlyphSizes sizes)
         => number.WidthRatio * NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind) * sizes.GrowthOf(number.Kind);
+
+    /// <summary>技の名前が、数字の左へはみ出す長さ。名前がなければ 0。</summary>
+    private static float NamePx(in LiveNumber number, in GlyphSizes sizes)
+        => number.NameReach * NumberStyle.Of(number.Kind).SizeRatio * sizes.Base * sizes.ScaleOf(number.Kind) * sizes.GrowthOf(number.Kind);
 
     /// <summary>1段の高さ。</summary>
     private static float RowPx(in LiveNumber number, in GlyphSizes sizes)

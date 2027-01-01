@@ -36,6 +36,7 @@ internal static class Motion
     private const float RestMs = 401f;
     private const float ReboundRatio = 0.28f;
     private const float FadeFromMs = 923f;
+    private const float NameAppearMs = 90f;
 
     private const float LightFromMs = 220f;
     private const float LightToMs = 460f;
@@ -125,6 +126,10 @@ internal static class Motion
         var fade = 1f - Progress(ageMs, FadeFromMs, WaveLifeMs);
         return new GlyphPose(WaveHeight(t) * peak, shown ? fade : EaseOut(t / OpaqueMs) * fade);
     }
+
+    /// <summary>技の名前の濃さ。動かずに現れ、数字と同じときに薄くなって消える。</summary>
+    public static float NameAlpha(float ageMs)
+        => ageMs < 0f || ageMs >= WaveLifeMs ? 0f : EaseOut(MathF.Min(1f, ageMs / NameAppearMs)) * (1f - Progress(ageMs, FadeFromMs, WaveLifeMs));
 
     /// <summary>左から index 番目の文字が着地したときの光の強さ(0〜1)。跳ねる動きと同じだけ遅れて始まる。</summary>
     public static float LandingLight(float ageMs, int index)

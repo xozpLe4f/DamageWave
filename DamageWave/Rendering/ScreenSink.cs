@@ -8,12 +8,18 @@ internal sealed class ScreenSink : IGlyphSink
 {
     private ImDrawListPtr drawList;
     private ImTextureID texture;
+    private ImTextureID nameTexture;
 
-    public void Begin(ImDrawListPtr list, ImTextureID handle)
+    /// <summary>handle は数字の画像、names は技の名前の画像。名前を描かないなら names はいらない。</summary>
+    public void Begin(ImDrawListPtr list, ImTextureID handle, ImTextureID names = default)
     {
         drawList = list;
         texture = handle;
+        nameTexture = names;
     }
+
+    public void AddName(int index, in Sprite sprite, in Placement place)
+        => drawList.AddImage(nameTexture, place.TopLeft, place.TopLeft + (sprite.Size * place.Scale), sprite.UvMin, sprite.UvMax, ((uint)place.AlphaByte << 24) | 0x00FFFFFFu);
 
     public void Add(int spriteIndex, in Sprite sprite, in Placement place)
     {

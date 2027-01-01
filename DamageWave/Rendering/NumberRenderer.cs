@@ -4,6 +4,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
+using DamageWave.Names;
 
 namespace DamageWave.Rendering;
 
@@ -19,6 +20,9 @@ internal sealed class NumberRenderer : IDisposable
 
     private readonly IScene scene;
     private readonly GlyphAtlas atlas;
+
+    /// <summary>技の名前の画像。ゲームの文字を読めないところ(検証の道具など)では null。</summary>
+    private readonly NameAtlas? names;
     private readonly NumberBoard board = new();
     private readonly DamageTally tally = new();
     private readonly UiCover cover;
@@ -30,19 +34,23 @@ internal sealed class NumberRenderer : IDisposable
     private double realMs;
 
     private int atlasVersion;
+    private int namesVersion;
     private bool disposed;
 
-    public NumberRenderer(ITextureProvider textures, IScene scene, IPluginLog log, string fontFolder, in Look look)
+    /// <summary>letters は、技の名前を描くゲームの文字を読む関数。名前を出すと決まったときに、別スレッドで一度だけ呼ぶ。</summary>
+    public NumberRenderer(ITextureProvider textures, IScene scene, IPluginLog log, string fontFolder, in Look look, Func<ILetters>? letters = null)
     {
         this.scene = scene;
         this.look = look;
         atlas = new GlyphAtlas(textures, log, fontFolder, "glyphs");
+        names = letters is null ? null : new NameAtlas(textures, log, letters);
         board.Limit = look.Limit;
         board.EnemyRaise = look.EnemyRaise;
         board.LingerMs = LingerMs;
         board.Effects = look.Effects;
         cover = new UiCover(textures, scene, log);
         RequestAtlas();
+        if (look.Names) names?.Start();
     }
 
     /// <summary>画像の準備に失敗した理由。成功または準備中なら null。</summary>
@@ -55,6 +63,10 @@ internal sealed class NumberRenderer : IDisposable
     /// <summary>今の画像。差し替わるたびに Version が変わる。</summary>
     public (GlyphSheet Sheet, IDalamudTextureWrap Texture, int Version)? CurrentAtlas
         => atlas.Current is { } current ? (current.Sheet, current.Texture, atlasVersion) : null;
+
+    /// <summary>今の、技の名前の画像。まだ1つも名前が出ていなければ null。</summary>
+    public (NameSheet Sheet, IDalamudTextureWrap Texture, int Version)? CurrentNames
+        => names?.Current is { } current ? (current.Sheet, current.Texture, namesVersion) : null;
 
     /// <summary>今の画像の文字の大きさ。</summary>
     public GlyphSizes Sizes => Sheet?.Sizes ?? look.Sizes;
@@ -86,6 +98,7 @@ internal sealed class NumberRenderer : IDisposable
         board.LingerMs = LingerMs;
         board.Effects = value.Effects;
         RequestAtlas();
+        if (value.Names) names?.Start();
     }
 
     /// <summary>今の設定の画像を頼む。文字の画像は作り直しに少しかかるので、できるまでは今の画像で描き続ける。</summary>
@@ -96,17 +109,18 @@ internal sealed class NumberRenderer : IDisposable
     {
         realMs = nowMs;
         clock.Advance(nowMs, look.Speed);
+        if (names?.Swap() == true) namesVersion++;
         if (!atlas.Swap()) return;
         atlasVersion++;
         board.Use(atlas.Current!.Sheet.Face);
     }
 
-    /// <summary>画面上の決まった位置に出す。</summary>
-    public void Spawn(NumberKind kind, uint value, int bangs, Vector2 position)
+    /// <summary>画面上の決まった位置に出す。name は技の名前。</summary>
+    public void Spawn(NumberKind kind, uint value, int bangs, Vector2 position, string? name = null)
     {
         if (!AsTotal(kind))
         {
-            Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, position, clock.Ms));
+            Add(Named(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, position, clock.Ms), name));
             return;
         }
 
@@ -114,17 +128,25 @@ internal sealed class NumberRenderer : IDisposable
         Add(Total(LiveNumber.Create(kind, total, 0, look.Commas, position, clock.Ms), before, realMs + KeepTestTotalMs));
     }
 
-    /// <summary>ゲーム内の対象に追従させる。</summary>
-    public void Spawn(NumberKind kind, uint value, int bangs, Target target, Vector3 feet, float head)
+    /// <summary>ゲーム内の対象に追従させる。name は技の名前。</summary>
+    public void Spawn(NumberKind kind, uint value, int bangs, Target target, Vector3 feet, float head, string? name = null)
     {
         if (!AsTotal(kind))
         {
-            Add(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, target, feet, head, clock.Ms));
+            Add(Named(LiveNumber.Create(kind, value, look.Marks ? bangs : 0, look.Commas, target, feet, head, clock.Ms), name));
             return;
         }
 
         var (before, total) = tally.Add(target, value, realMs, KeepTotalMs);
         Add(Total(LiveNumber.Create(kind, total, 0, look.Commas, target, feet, head, clock.Ms), before, realMs + KeepTotalMs));
+    }
+
+    /// <summary>名前を出せるなら、数字に名前を付ける。名前が付くのは、自分が受けたダメージだけ。</summary>
+    private LiveNumber Named(in LiveNumber number, string? name)
+    {
+        if (name is null || names is null || !look.Names || number.Kind != NumberKind.Taken) return number;
+        var width = names.Want(name, LiveNumber.NamePx(number.Kind, Sizes));
+        return width > 0f ? number with { Name = name, NameWidth = width } : number;
     }
 
     private void Add(LiveNumber number)
@@ -180,7 +202,7 @@ internal sealed class NumberRenderer : IDisposable
 
         var busy = !board.IsEmpty;
         var started = Stopwatch.GetTimestamp();
-        screenSink.Begin(drawList, current.Texture.Handle);
+        screenSink.Begin(drawList, current.Texture.Handle, names?.Current is { } words ? words.Texture.Handle : default);
         Lay(screenSink, current.Sheet, screenTopLeft, screenSize);
 
         var screen = new ScreenRect(screenTopLeft, screenTopLeft + screenSize);
@@ -211,6 +233,17 @@ internal sealed class NumberRenderer : IDisposable
 
         // 自分に関わる数字が手前に来るよう、控えめな数字を先に描く。叩きつける数字は、いちばん手前にする。
         for (var depth = 0; depth <= 2; depth++) LayGroup(sink, sheet, depth);
+        if (names?.Current is { } words) LayNames(sink, sheet, words.Sheet);
+    }
+
+    private void LayNames(IGlyphSink sink, GlyphSheet sheet, NameSheet words)
+    {
+        foreach (ref readonly var number in board.Numbers)
+        {
+            if (!number.Active || !number.Visible || number.Name is null) continue;
+            var age = (float)(clock.Ms - number.StartMs - number.HeldMs);
+            if (number.TryPlaceName(words, sheet.Sizes, age, out var index, out var sprite, out var place)) sink.AddName(index, sprite, place);
+        }
     }
 
     private static int DepthOf(NumberKind kind, GlyphSheet sheet)
@@ -372,6 +405,7 @@ internal sealed class NumberRenderer : IDisposable
         if (disposed) return;
         disposed = true;
         atlas.Dispose();
+        names?.Dispose();
         cover.Dispose();
     }
 
